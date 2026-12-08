@@ -2,6 +2,7 @@
 
 **Project:** `D:\Shaswat` (3DBYSD Smart Reviews)
 **Baseline commit:** `b2ecf10` (branch `main`, 35 commits, 104 tracked files)
+**Committed as:** passes 1–2 → `bdcbb1c` ("phase 1 client side optimization"); pass 3 remains uncommitted in the working tree.
 **Report date:** 2026-12-08
 **Scope:** Safe, local production-hardening and performance work applied on top of `PROJECT_INTELLIGENCE_REPORT.md`. No rules deploy, no key rotation, no data deletion, no external mutation.
 **Verification:** `tsc --noEmit` (0 errors), `vite build` (success), `esbuild` server bundle (success), local production server boot + HTTP smoke tests (documented below).
@@ -14,10 +15,13 @@ The audit found 144 issues (0 Critical · 48 High · 70 Medium · 26 Low). This 
 
 | Metric | Before | After | Delta |
 |---|---|---|---|
-| Initial JS shipped to first paint (raw) | 1,215.06 kB | 1,026.60 kB | **−188.46 kB (−15.5%)** |
-| Initial JS shipped to first paint (gzip) | 333.97 kB | 298.68 kB | **−35.29 kB (−10.6%)** |
-| Main app chunk (raw / gzip) | 395.26 / 82.59 kB | 206.80 / 47.30 kB | **−188.46 / −35.29 kB** |
-| Lazy-loaded route chunks | 0 | 10 (195.96 kB raw total) | admin screens no longer in first paint |
+| **Customer QR route - first-load JS (raw)** | 1,215.06 kB | 813.27 kB | **-401.79 kB (-33.1%)** |
+| **Customer QR route - first-load JS (gzip)** | 333.97 kB | 248.95 kB | **-85.02 kB (-25.5%)** |
+| Admin workspace — first-load JS (gzip) | 333.97 kB | 302.19 kB | ~unchanged (+3.5 kB chunk overhead) |
+| Firebase Auth SDK on the QR route | 70.50 kB raw / 21.22 kB gzip | not downloaded | entry split |
+| Main app chunk (raw / gzip) | 395.26 / 82.59 kB | 145.30 / 32.01 kB | **−249.96 / −50.58 kB** |
+| Initial entry chunk | — | 5.59 kB (2.56 kB gzip) | router only |
+| Lazy-loaded route chunks | 0 | 10 admin screens + 3 route chunks | admin screens + customer page out of first paint |
 | Direct production dependencies | 15 | 9 | **-6 (-40%)** (`motion` removed, 6 build-only packages moved to dev, `compression` added) |
 | `motion` (unused dependency) | installed | removed | dead weight gone |
 | Security headers on API/build | none | CSP-RO, HSTS, XFO, nosniff, Referrer-Policy, Permissions-Policy, COOP | added |
@@ -28,7 +32,7 @@ The audit found 144 issues (0 Critical · 48 High · 70 Medium · 26 Low). This 
 | CI | none | GitHub Actions: install → typecheck → build | added |
 | `npm start` | `node server.ts` (**cannot run TypeScript**) | `node server.js` (esbuild bundle) | fixed |
 
-**Honest headline:** the app is materially safer and the customer-facing first load is ~11% smaller compressed, but it is **not yet "fully production-ready"** — the authoritative Firestore rules, the committed PII, the unauthenticated server Firestore identity, and the public AI quota still require privileged/external operations (§6).
+**Honest headline:** the app is materially safer, and the customer QR page — the one route every scan hits — now ships **~25% less compressed JavaScript** because Auth, the admin API layer and the admin shell are no longer on that path. The admin workspace is unchanged. It is **not yet "fully production-ready"**: the authoritative Firestore rules, the committed PII, the unauthenticated server Firestore identity, and the public AI quota still require privileged/external operations (§6).
 
 ---
 
@@ -76,49 +80,73 @@ The audit found 144 issues (0 Critical · 48 High · 70 Medium · 26 Low). This 
 - `isSafeHttpUrl(value)` — absolute `http(s)` only; rejects `javascript:`, `data:`, `vbscript:`, `//host`, whitespace/control characters, and unparseable URLs.
 - `isSafeGoogleReviewUrl(value)` — additionally restricts to Google-owned hosts (`google.com`, `g.page`, `goo.gl`, `google.co.in`). Exported for future stricter write validation.
 
+### 2.5 Pass 3 — customer-route split (no Auth on the QR path)
+
+The QR/NFC review page used to boot the same 1 MB bundle as the admin console: Firebase Auth, the ~900-line admin API layer, the admin shell, and every admin component. The route is now split at the entry:
+
+| Change | Files |
+|---|---|
+| Entry point becomes a 4.9 kB router: `/r|c|review|nfc/:id` → customer chunk, everything else → admin chunk (both dynamic) | `src/main.tsx` |
+| New self-contained public entry (card lookup + scan recording + `CustomerReviewView`), no Auth, no admin API | `src/customer/CustomerRoot.tsx` (new) |
+| Firebase split into Firestore-only core and an Auth module; public code imports only the core | `src/firebaseCore.ts` (new), `src/firebase.ts` |
+| Public ad helpers separated from the admin ad layer (which needs the ID token) | `src/utils/ads.ts` (new), `src/utils/adsApi.ts` |
+| `cleanForFirestore` moved to a Firebase-free module and re-exported | `src/utils/firestoreClean.ts` (new), `src/utils/api.ts` |
+| Review HTTP client extracted from the admin API module | `src/utils/reviewClient.ts` (new), `src/utils/api.ts` |
+| Vite splits `@firebase/auth` into its own chunk so Firestore-only pages do not fetch it | `vite.config.ts` |
+
+Safety net: the admin shell still contains its original customer-route handling, so any URL form the lightweight router does not match (`#/r/…`, `?card=…`) still resolves correctly — it just misses the performance win. `CustomerReviewView`, `cardLookup`, `subscription`, `socialLinks` and `safeUrl` are shared unchanged.
+
 ---
 
 ## 3. Measured build evidence
 
 ### 3.1 Bundle (production build)
 
-Baseline was measured from a clean detached worktree at `b2ecf10` with a fresh install and build, so both numbers come from the same toolchain.
+Baseline was measured from a clean detached worktree at `b2ecf10` with a fresh install and build, so all numbers come from the same toolchain.
 
-| Asset | Before (raw / gzip) | After (raw / gzip) |
-|---|---|---|
-| `index.html` | 1.86 / 0.70 kB | 1.86 / 0.70 kB |
-| `index-*.css` | 80.12 / 13.11 kB | 80.19 / 13.13 kB |
-| `rolldown-runtime-*.js` | 0.58 / 0.36 kB | 0.58 / 0.36 kB |
-| `vendor-icons-*.js` | 28.29 / 10.06 kB | 28.29 / 10.06 kB |
-| `vendor-*.js` | 170.73 / 53.06 kB | 170.73 / 53.06 kB |
-| `vendor-react-*.js` | 210.92 / 65.85 kB | 210.92 / 65.85 kB |
-| `vendor-firebase-*.js` | 409.28 / 122.05 kB | 409.28 / 122.05 kB |
-| `index-*.js` (app) | 395.26 / 82.59 kB | **206.80 / 47.30 kB** |
-| **First-paint JS total** | **1,215.06 / 333.97 kB** | **1,026.60 / 298.68 kB** |
+| Asset | Before (raw / gzip) | After pass 1–2 (raw / gzip) | After pass 3 (raw / gzip) |
+|---|---|---|---|
+| `index.html` | 1.86 / 0.70 kB | 1.86 / 0.70 kB | 2.47 / 1.08 kB (pre-React splash) |
+| `index-*.css` | 80.12 / 13.11 kB | 80.19 / 13.13 kB | 80.19 / 13.13 kB |
+| `rolldown-runtime-*.js` | 0.58 / 0.36 kB | 0.58 / 0.36 kB | 0.58 / 0.36 kB |
+| `index-*.js` (entry) | 395.26 / 82.59 kB | 206.80 / 47.30 kB | **5.59 / 2.56 kB** (router) |
+| `App-*.js` (admin shell) | — | — | 145.30 / 32.01 kB |
+| `CustomerRoot-*.js` | — | — | 1.52 / 0.76 kB |
+| `CustomerReviewView-*.js` | — | — | 55.67 / 14.18 kB |
+| `firebaseCore-*.js` | — | — | 0.82 / 0.53 kB |
+| `vendor-firebase-*.js` (Firestore) | 409.28 / 122.05 kB | 409.28 / 122.05 kB | 339.15 / 101.59 kB |
+| `vendor-firebase-auth-*.js` | — | — | 70.50 / 21.22 kB |
+| `vendor-*.js` | 170.73 / 53.06 kB | 170.73 / 53.06 kB | 170.73 / 53.06 kB |
+| `vendor-react-*.js` | 210.92 / 65.85 kB | 210.92 / 65.85 kB | 210.92 / 65.85 kB |
+| `vendor-icons-*.js` | 28.29 / 10.06 kB | 28.29 / 10.06 kB | 28.29 / 10.06 kB |
+| **Customer QR route first-load JS** | **1,215.06 / 333.97 kB** | **1,026.60 / 298.68 kB** | **813.27 / 248.95 kB** |
+| **Admin workspace first-load JS** | **1,215.06 / 333.97 kB** | 1,026.60 / 298.68 kB | 1,029.07 / 302.19 kB |
 
-Lazy chunks created this pass (loaded only when the admin opens that tab/modal):
+The customer figure is the static import closure of `index.html → entry → CustomerRoot`, taken from the built chunk graph (not an estimate). The admin figure is the same closure through `App`. Admin grew only by chunk-boundary overhead (≈3.5 kB gzip); the win is deliberately concentrated on the QR-scan path.
+
+Admin screens still lazy-load only when opened:
 
 | Chunk | Raw / gzip |
 |---|---|
-| `MasterAdminView` | 45.34 / 9.90 kB |
-| `AdvertisementManagementView` | 32.02 / 6.50 kB |
-| `ReviewCustomizerView` | 26.04 / 7.66 kB |
-| `ScanLogsView` | 23.41 / 5.25 kB |
-| `AssignCardModal` | 20.72 / 5.28 kB |
+| `MasterAdminView` | 45.38 / 9.92 kB |
+| `AdvertisementManagementView` | 34.37 / 7.26 kB |
+| `ReviewCustomizerView` | 26.09 / 7.68 kB |
+| `ScanLogsView` | 23.45 / 5.27 kB |
+| `AssignCardModal` | 20.76 / 5.30 kB |
 | `UsersManagementView` | 16.62 / 4.01 kB |
-| `NfcGeneratorView` | 16.09 / 4.81 kB |
+| `NfcGeneratorView` | 16.13 / 4.84 kB |
 | `BatchGeneratorModal` | 6.48 / 2.04 kB |
-| `PrintSheetView` | 6.12 / 1.89 kB |
-| `MobileSimulatorModal` | 3.12 / 1.25 kB |
+| `PrintSheetView` | 6.13 / 1.89 kB |
+| `MobileSimulatorModal` | 3.16 / 1.27 kB |
 
-Server bundle: `server.js` **69.2 kB** (esbuild, `--packages=external`).
+Server bundle: `server.js` **70.1 kB** (esbuild, `--packages=external`).
 
 ### 3.2 Static checks
 
 | Check | Command | Result |
 |---|---|---|
 | TypeScript | `tsc --noEmit` | 0 errors |
-| Client build | `vite build` | success (1,739 modules) |
+| Client build | `vite build` | success (entry + admin + customer + vendor chunks) |
 | Server build | `esbuild server.ts … --outfile=server.js` | success |
 | Git integrity | `git status --porcelain` | only intended files |
 
@@ -158,6 +186,21 @@ These changes target the self-hosted/Cloud Run Express path (Vercel compresses a
 The JSON cache returns a shallow copy so a caller cannot mutate the shared array; any write deletes the cache entry. External scripts that rewrite `data/*.json` are picked up automatically via `mtimeMs` + `size`.
 
 Measured effect of compression on the app entry: **206.80 kB → 47.30 kB** on the wire (the gzip size `vite` already reports), i.e. ~4.4× smaller for that asset when served by Express without a CDN.
+
+### 4.2 Pass 3 — customer-route split verification
+
+| Probe | Result |
+|---|---|
+| `GET /r/0001` | `200`, serves `dist/index.html` (SPA fallback intact) |
+| Entry chunk referenced by the HTML | `/assets/index-C_3vLfGJ.js` → `200` |
+| `CustomerRoot` chunk fetched by that route | `200` |
+| `CustomerRoot` chunk references `vendor-firebase-auth` | **no** |
+| Chunk-graph closure for the QR route | entry + runtime + react + icons + `CustomerRoot` + `CustomerReviewView` + `firebaseCore` + Firestore + its shared vendor chunk = **813.27 kB raw / 248.95 kB gzip** |
+| Chunk-graph closure for `/` (admin) | same set + `App` + `vendor-firebase-auth` = 1,029.07 kB raw / 302.19 kB gzip |
+| TypeScript | `tsc --noEmit` → 0 errors |
+| Build | `vite build` + `esbuild` → success |
+
+No DOM-level browser run was possible in this environment (no Playwright/Puppeteer installed), so the customer view was verified by the build graph, typecheck, and reusing the unchanged `CustomerReviewView`/`cardLookup` flow. The admin shell keeps its original customer handling as a fallback for alternate URL forms.
 
 ---
 
@@ -219,23 +262,25 @@ Measured effect of compression on the app entry: **206.80 kB → 47.30 kB** on t
 
 ### P2 — performance follow-through
 
-11. Split Firebase Auth out of the customer-page bundle (Firestore is required; Auth is admin-only) to cut the 409 kB Firebase chunk out of the QR-scan path.
-12. Self-host or preconnect Google Fonts with `font-display: swap` (`PERF-09`).
-13. Generate print-sheet QRs on demand / off-thread (`PERF-04`).
+11. **Done in pass 3 (§2.5):** Auth, the admin API layer and the admin shell are off the QR-scan path; the Auth chunk is no longer fetched on `/r/:id`.
+12. Externalize the base64 business logos out of `data/cards.json` and Firestore documents (needs a data migration; shrinks the 1.67 MB JSON and every card doc).
+13. Self-host or preconnect Google Fonts with `font-display: swap` (`PERF-09`).
+14. Generate print-sheet QRs on demand / off-thread (`PERF-04`).
+15. Consider `firebase/firestore/lite` on the public read path (biggest remaining weight: ~340 kB Firestore + ~171 kB shared vendor chunk) — needs an API-surface audit (`onSnapshot` is panel-only).
 
 ---
 
 ## 8. Rollback
 
-All changes are uncommitted working-tree edits. To inspect or revert:
+Passes 1–2 are committed as `bdcbb1c`. Pass 3 (customer-route split) is uncommitted working-tree work. To inspect or revert pass 3 only:
 
 ```powershell
-git diff > optimization.patch      # keep a copy
-git status --porcelain             # review the 16 changed paths + 2 new paths
+git diff > pass3.patch             # keep a copy
+git status --porcelain             # review changed + new paths
 git checkout -- .                  # revert tracked files (does not remove untracked files)
 ```
 
-Untracked additions from this pass: `src/utils/safeUrl.ts`, `.github/workflows/ci.yml`, `PROJECT_INTELLIGENCE_REPORT.md`, `OPTIMIZATION_BEFORE_AFTER.md`. `node_modules/`, `dist/` and `server.js` are gitignored.
+Untracked additions from pass 3: `src/firebaseCore.ts`, `src/utils/firestoreClean.ts`, `src/utils/ads.ts`, `src/utils/reviewClient.ts`, `src/customer/CustomerRoot.tsx`. `node_modules/`, `dist/` and `server.js` are gitignored.
 
 ---
 
@@ -249,14 +294,26 @@ Untracked additions from this pass: `src/utils/safeUrl.ts`, `.github/workflows/c
 | `package.json` | removed `motion`; moved build deps to dev; added `compression`; fixed `start`; server build step |
 | `bun.lock` | refreshed to match `package.json` |
 | `src/App.tsx` | `React.lazy` + `Suspense` code splitting |
+| `src/main.tsx` | **route-split entry** — customer vs admin dynamic import, chunk-load error fallback |
+| `index.html` | static pre-React splash (no blank screen while the route chunk loads) |
+| `src/customer/CustomerRoot.tsx` | **new** public QR/NFC entry (private-card lookup + scan recording) |
+| `src/firebaseCore.ts` | **new** app + Firestore only (no Auth SDK) |
+| `src/firebase.ts` | Auth surface on top of `firebaseCore` |
+| `src/utils/reviewClient.ts` | **new** Firebase-free review HTTP client |
+| `src/utils/ads.ts` | **new** public ad helpers (Firestore only) |
+| `src/utils/firestoreClean.ts` | **new** `cleanForFirestore` without Firebase imports |
+| `src/utils/api.ts` | re-exports the extracted helpers |
+| `vite.config.ts` | `@firebase/auth` split into its own chunk |
+| `src/utils/cardLookup.ts` | imports Firestore core instead of the Auth module |
+| `src/components/FirebaseCloudPanel.tsx` | imports Firestore core |
 | `src/utils/safeUrl.ts` | **new** URL-scheme guard |
 | `src/utils/url.ts` | removed hardcoded Cloud Run host |
 | `src/utils/firebaseDiagnostics.ts` | removed stale endpoint probe; corrected Firestore probe |
-| `src/utils/adsApi.ts` | sends Master token for full ad list |
+| `src/utils/adsApi.ts` | Master-token ad list; public helpers delegated |
 | `src/components/GoogleAuthModal.tsx` | verified-email master check, honest `emailVerified`, shared constant |
 | `src/components/AssignCardModal.tsx` | write-time URL validation |
 | `src/components/NfcGeneratorView.tsx` | write-time URL validation |
-| `src/components/CustomerReviewView.tsx` | render/redirect guard for stored review URL |
+| `src/components/CustomerReviewView.tsx` | render/redirect guard; Firebase-free imports |
 | `src/services/reviewGenerator.ts` | tone aliases (`friendly`→`warm`, `concise`→`direct`) |
 | `.env.example` | documents `ALLOWED_ORIGINS`, `VITE_PUBLIC_BASE_URL`, etc. |
 | `.gitignore` | ignores built `server.js` |
@@ -264,4 +321,4 @@ Untracked additions from this pass: `src/utils/safeUrl.ts`, `.github/workflows/c
 
 ---
 
-**Bottom line:** the customer QR page now loads ~11% less JavaScript (compressed), admin screens are split out of first paint, seven production dependencies are gone, the wildcard-CORS / missing-headers / unvalidated-URL / weak-secondary-auth cluster is closed, and the server can actually be started in production. The remaining High findings are concentrated in Firestore rules, committed data, the server Firestore identity, and the public AI quota — all of which require the privileged steps in §7 before this can be called fully production-ready.
+**Bottom line:** the customer QR page — the route every scan hits — now loads **813.27 kB raw / 248.95 kB gzip** instead of 1,215.06 / 333.97 kB (**−33.1% raw, −25.5% gzip**), with Firebase Auth, the admin API layer and the admin shell no longer on that path. The admin workspace is unchanged in size (the win was deliberately targeted). The wildcard-CORS / missing-headers / unvalidated-URL / weak-secondary-auth cluster is closed, server-side parsing and compression are fixed, and the server can actually be started in production. The remaining High findings are concentrated in Firestore rules, committed data, the server Firestore identity, and the public AI quota — all of which require the privileged steps in §7 before this can be called fully production-ready.

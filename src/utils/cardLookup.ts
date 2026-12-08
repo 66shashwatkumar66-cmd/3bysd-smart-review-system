@@ -1,5 +1,5 @@
 import { doc, getDoc, updateDoc, setDoc, increment } from 'firebase/firestore';
-import { db } from '../firebase';
+import { db } from '../firebaseCore';
 import { CardRecord, ScanLogRecord, ScanSource, ScanOutcome } from '../types';
 import { getSubscriptionStatus, isSubscriptionAccessible } from './subscription';
 

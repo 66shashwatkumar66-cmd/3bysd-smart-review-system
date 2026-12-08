@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { CardRecord } from '../types';
-import { db, firebaseConfig } from '../firebase';
+import { db, firebaseConfig } from '../firebaseCore';
 import { collection, getDocs, doc, setDoc } from 'firebase/firestore';
 import { cleanForFirestore } from '../utils/api';
 import {

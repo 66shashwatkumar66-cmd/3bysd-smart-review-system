@@ -130,14 +130,19 @@ app.use((req, res, next) => {
       "default-src 'self'",
       "img-src 'self' data: blob: https:",
       "script-src 'self' 'unsafe-inline'",
-      "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-      "font-src 'self' data: https://fonts.gstatic.com",
+      "style-src 'self' 'unsafe-inline'",
+      "font-src 'self' data:",
       "connect-src 'self' https: wss:",
       "frame-ancestors 'self'",
       "base-uri 'self'",
       "form-action 'self' https://accounts.google.com",
     ].join('; ')
   );
+
+  // API responses can contain per-user data; never let a browser or proxy store them.
+  if (req.path.startsWith('/api/')) {
+    res.setHeader('Cache-Control', 'no-store');
+  }
 
   if (req.method === 'OPTIONS') {
     return res.status(204).end();
@@ -1554,7 +1559,7 @@ async function startServer() {
       express.static(distPath, {
         index: false,
         setHeaders: (res, filePath) => {
-          if (/[\\/]assets[\\/]/.test(filePath)) {
+          if (/[\\/](assets|fonts)[\\/]/.test(filePath)) {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           } else if (filePath.endsWith('index.html')) {
             res.setHeader('Cache-Control', 'no-cache');

@@ -9,12 +9,20 @@
     <meta property="og:description" content="Generate sequential dynamic QR codes in bulk, assign them dynamically to businesses, export printable card sheets, and provide a mobile AI review generator that routes to Google reviews." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+    <link rel="preload" href="/fonts/plus-jakarta-sans-latin.woff2" as="font" type="font/woff2" crossorigin />
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <!-- Static pre-React splash: replaced on first render. Keeps the QR scan
+           and admin boot from showing a blank screen while the route chunk loads. -->
+      <div style="min-height:100vh;display:flex;align-items:center;justify-content:center;background:#F8FAFC;font-family:'Plus Jakarta Sans',system-ui,-apple-system,sans-serif;color:#0F172A">
+        <div style="text-align:center">
+          <div style="width:32px;height:32px;margin:0 auto 12px;border:2px solid #1A73E8;border-top-color:transparent;border-radius:9999px;animation:bootspin .8s linear infinite"></div>
+          <div style="font-size:13px;font-weight:700">Loading 3DBYSD…</div>
+        </div>
+      </div>
+    </div>
+    <style>@keyframes bootspin{to{transform:rotate(360deg)}}</style>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

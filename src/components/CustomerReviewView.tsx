@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useId, useRef, useMemo } from 'react';
 import { CardRecord, ReviewLanguage, ReviewTone, Advertisement } from '../types';
-import { generateAiReview, extractErrorMessage, extractReviewText } from '../utils/api';
-import { fetchAds, recordAdImpression, recordAdClick, isSafeUrl } from '../utils/adsApi';
+import { generateAiReview, extractErrorMessage, extractReviewText } from '../utils/reviewClient';
+import { fetchAdsPublic, recordAdImpression, recordAdClick, isSafeUrl } from '../utils/ads';
 import { isSafeHttpUrl } from '../utils/safeUrl';
 import {
   Star,
@@ -90,6 +90,8 @@ const SponsoredAdCard: React.FC<{
           <img
             src={ad.imageUrl}
             alt={ad.headline || ad.name}
+            loading="lazy"
+            decoding="async"
             className="w-12 h-12 object-cover rounded-xl border border-slate-100 shrink-0"
             onError={(e) => {
               (e.target as HTMLElement).style.display = 'none';
@@ -211,7 +213,7 @@ export const CustomerReviewView: React.FC<CustomerReviewViewProps> = ({
   // Load public eligible ads
   useEffect(() => {
     let mounted = true;
-    fetchAds(true)
+    fetchAdsPublic()
       .then((eligibleAds) => {
         if (mounted) {
           setAds(eligibleAds);
@@ -817,6 +819,7 @@ export const CustomerReviewView: React.FC<CustomerReviewViewProps> = ({
               <img
                 src={card.logoUrl}
                 alt={effectiveBusinessName}
+                decoding="async"
                 className="w-full h-full object-contain rounded-xl"
                 onError={(e) => {
                   (e.target as HTMLElement).style.display = 'none';
