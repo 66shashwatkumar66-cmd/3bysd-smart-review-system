@@ -9,7 +9,7 @@ import {
   deleteDoc,
   increment,
 } from 'firebase/firestore';
-import { cleanForFirestore, isCurrentAuthMaster } from './api';
+import { cleanForFirestore, isCurrentAuthMaster, getAuthHeaders } from './api';
 
 const ADS_COLLECTION = 'ads';
 const ADS_STORAGE_KEY = '3dbysd_smart_reviews_ads';
@@ -65,7 +65,11 @@ export async function fetchAds(forPublic: boolean = false): Promise<Advertisemen
   // 2. Fallback to Server REST API only if Firestore failed
   if (!loadedFromFirestore) {
     try {
-      const res = await fetch(`/api/ads${forPublic ? '?public=true' : ''}`);
+      // Send the Firebase ID token so a Master Admin still sees paused/scheduled
+      // campaigns; anonymous visitors only ever get eligible ads.
+      const res = await fetch(`/api/ads${forPublic ? '?public=true' : ''}`, {
+        headers: forPublic ? {} : await getAuthHeaders(),
+      });
       if (res.ok) {
         const data = await res.json();
         if (data.success && Array.isArray(data.ads)) {

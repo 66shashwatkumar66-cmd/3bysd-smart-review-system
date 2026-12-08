@@ -8,7 +8,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { auth, googleProvider, signInWithPopup, signOut } from '../firebase';
-import { saveUser, authorizeUserAsAdmin, checkSessionAuthorization, formatApiError } from '../utils/api';
+import { saveUser, authorizeUserAsAdmin, checkSessionAuthorization, formatApiError, MASTER_ADMIN_EMAIL } from '../utils/api';
 import { UserProfile } from '../types';
 import { logAuthFailure } from '../utils/firebaseDiagnostics';
 import { FirebaseDiagnosticsModal } from './FirebaseDiagnosticsModal';
@@ -91,7 +91,7 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
       const result = await signInWithPopup(auth, googleProvider);
       const user = result.user;
       const email = (user.email || '').toLowerCase().trim();
-      const isMaster = email === '66shashwatkumar66@gmail.com';
+      const isMaster = email === MASTER_ADMIN_EMAIL && Boolean(user.emailVerified);
 
       const authStatus = await checkSessionAuthorization(email, user.uid);
       if (!isMaster && authStatus.revoked) {
@@ -116,7 +116,7 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
           )}&backgroundColor=1a73e8&textColor=ffffff`,
         provider: 'google.com',
         role: isMaster ? 'master' : authStatus.role,
-        emailVerified: user.emailVerified || true,
+        emailVerified: Boolean(user.emailVerified),
         device: navigator.userAgent.slice(0, 60),
         assignedCardIds: authStatus.admin?.assignedCardIds || [],
       };

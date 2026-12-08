@@ -1,4 +1,5 @@
 import express, { Request, Response, NextFunction } from 'express';
+import compression from 'compression';
 import path from 'path';
 import fs from 'fs';
 import dotenv from 'dotenv';
@@ -19,6 +20,7 @@ import {
   isSubscriptionAccessible,
   validateSubscriptionDates,
 } from './src/utils/subscription';
+import { isSafeHttpUrl } from './src/utils/safeUrl';
 
 dotenv.config();
 
@@ -60,21 +62,143 @@ try {
   console.warn('[Server] Firestore client initialization warning:', err);
 }
 
-app.use(express.json({ limit: '5mb' }));
-app.use(express.urlencoded({ extended: true, limit: '5mb' }));
-app.use('/uploads', express.static(path.resolve(process.cwd(), 'public', 'uploads')));
+app.use(compression());
+app.use(express.json({ limit: '4mb' }));
+app.use(express.urlencoded({ extended: true, limit: '4mb' }));
+app.use(
+  '/uploads',
+  express.static(path.resolve(process.cwd(), 'public', 'uploads'), {
+    maxAge: '7d',
+    immutable: false,
+  })
+);
 
-// Security & CORS headers
+// ---------------------------------------------------------------------------
+// Security headers + restrictive CORS.
+// The SPA always calls the API same-origin; cross-origin access is opt-in via
+// ALLOWED_ORIGINS so a stale token cannot be replayed from an arbitrary site.
+// ---------------------------------------------------------------------------
+const DEFAULT_ALLOWED_ORIGINS = ['https://3dbysd.in', 'https://www.3dbysd.in'];
+
+const ALLOWED_ORIGINS = new Set(
+  (process.env.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean)
+    .concat(DEFAULT_ALLOWED_ORIGINS)
+);
+
+// Behind Vercel/Cloud Run the real client IP arrives via X-Forwarded-For.
+app.set('trust proxy', 1);
+
 app.use((req, res, next) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  const origin = req.headers.origin;
+  const isLocalOrigin =
+    typeof origin === 'string' &&
+    /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
+
+  if (origin && (ALLOWED_ORIGINS.has(origin) || isLocalOrigin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+  }
+
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-id');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'Content-Type, Authorization, x-admin-id'
+  );
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  // Keep Firebase popup sign-in working while isolating the opener context.
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '');
+  if (req.secure || forwardedProto.split(',')[0].trim() === 'https') {
+    res.setHeader(
+      'Strict-Transport-Security',
+      'max-age=31536000; includeSubDomains'
+    );
+  }
+
+  // Report-only first: it never breaks the app but surfaces violations.
+  res.setHeader(
+    'Content-Security-Policy-Report-Only',
+    [
+      "default-src 'self'",
+      "img-src 'self' data: blob: https:",
+      "script-src 'self' 'unsafe-inline'",
+      "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+      "font-src 'self' data: https://fonts.gstatic.com",
+      "connect-src 'self' https: wss:",
+      "frame-ancestors 'self'",
+      "base-uri 'self'",
+      "form-action 'self' https://accounts.google.com",
+    ].join('; ')
+  );
+
   if (req.method === 'OPTIONS') {
     return res.status(204).end();
   }
   next();
 });
+
+// ---------------------------------------------------------------------------
+// In-memory fixed-window rate limiting.
+// Correct for a single instance. For multi-instance deployments replace the
+// Map with Redis/Upstash so limits are shared (see PROJECT_INTELLIGENCE_REPORT).
+// ---------------------------------------------------------------------------
+interface RateBucket {
+  count: number;
+  resetAt: number;
+}
+
+const rateBuckets = new Map<string, RateBucket>();
+
+function pruneRateBuckets(now: number): void {
+  if (rateBuckets.size < 5000) return;
+  for (const [key, bucket] of rateBuckets) {
+    if (bucket.resetAt <= now) rateBuckets.delete(key);
+  }
+}
+
+function rateLimit(options: { windowMs: number; max: number; keyPrefix: string }) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const now = Date.now();
+    pruneRateBuckets(now);
+
+    const key = `${options.keyPrefix}:${req.ip || 'unknown'}`;
+    const bucket = rateBuckets.get(key);
+
+    if (!bucket || bucket.resetAt <= now) {
+      rateBuckets.set(key, { count: 1, resetAt: now + options.windowMs });
+      return next();
+    }
+
+    if (bucket.count >= options.max) {
+      res.setHeader(
+        'Retry-After',
+        String(Math.max(1, Math.ceil((bucket.resetAt - now) / 1000)))
+      );
+      return res.status(429).json({
+        success: false,
+        error: 'Too many requests. Please wait a moment and try again.',
+        message: 'Too many requests. Please wait a moment and try again.',
+        errorCode: 'RATE_LIMITED',
+      });
+    }
+
+    bucket.count += 1;
+    return next();
+  };
+}
+
+const apiRateLimit = rateLimit({ windowMs: 60_000, max: 300, keyPrefix: 'api' });
+const aiRateLimit = rateLimit({ windowMs: 10 * 60_000, max: 30, keyPrefix: 'ai' });
+
+app.use('/api', apiRateLimit);
 
 export interface CardRecord {
   id: string;
@@ -309,19 +433,22 @@ async function recordServerDirectScan(card: CardRecord, source: 'qr' | 'nfc' | '
     });
 
     const logId = `scan_${card.id}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    // Shape must match firestore.rules isValidScanLogCreate:
+    // - `path` is forbidden; `route` is allowed
+    // - assignedToEmail / assignedToUid are required keys (may be empty strings)
     const logDoc: Record<string, any> = {
       id: logId,
       cardId: card.id,
       businessName: card.businessName || '',
       category: card.category || '',
+      assignedToEmail: (card.assignedToEmail || '').trim().toLowerCase(),
+      assignedToUid: (card.assignedToUid || '').trim(),
       scannedAt: now,
       source,
       outcome,
       subscriptionStatus: getSubscriptionStatus(card),
-      path: `/r/${card.id}`,
+      route: `/r/${card.id}`,
     };
-    if (card.assignedToEmail) logDoc.assignedToEmail = card.assignedToEmail.trim().toLowerCase();
-    if (card.assignedToUid) logDoc.assignedToUid = card.assignedToUid.trim();
 
     await setDoc(doc(serverDb, 'scan_logs', logId), logDoc);
   } catch (err) {
@@ -337,13 +464,35 @@ function ensureDataDir(): void {
   }
 }
 
+// Parse cache for the JSON mirror. cards.json alone is ~1.67 MB and is read on
+// nearly every card request, so re-parsing it per request blocks the event loop.
+// The cache is invalidated by (mtime, size) so external edits and writeJsonArray
+// updates are always picked up.
+interface JsonCacheEntry {
+  mtimeMs: number;
+  size: number;
+  items: unknown[];
+}
+
+const jsonArrayCache = new Map<string, JsonCacheEntry>();
+
 function readJsonArray<T>(filePath: string): T[] {
   try {
     ensureDataDir();
     if (!fs.existsSync(filePath)) return [];
+
+    const stat = fs.statSync(filePath);
+    const cached = jsonArrayCache.get(filePath);
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+      // Shallow copy so callers cannot mutate the shared cached array.
+      return cached.items.slice() as T[];
+    }
+
     const data = fs.readFileSync(filePath, 'utf-8');
     const parsed = JSON.parse(data);
-    return Array.isArray(parsed) ? (parsed as T[]) : [];
+    const items = Array.isArray(parsed) ? parsed : [];
+    jsonArrayCache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, items });
+    return items.slice() as T[];
   } catch (err) {
     console.error(`Error reading ${path.basename(filePath)}:`, err);
     return [];
@@ -354,6 +503,8 @@ function writeJsonArray<T>(filePath: string, items: T[]): void {
   try {
     ensureDataDir();
     fs.writeFileSync(filePath, JSON.stringify(items, null, 2), 'utf-8');
+    // Invalidate rather than trust the new in-memory shape.
+    jsonArrayCache.delete(filePath);
   } catch (err) {
     console.error(`Error writing ${path.basename(filePath)}:`, err);
   }
@@ -516,6 +667,17 @@ app.put('/api/cards/:id/assign', requireAuth, async (req: AuthenticatedRequest, 
 
     const cards = readCards();
     let index = cards.findIndex((c) => c.id.toLowerCase() === id.toLowerCase());
+
+    if (
+      googleReviewUrl !== undefined &&
+      String(googleReviewUrl).trim() &&
+      !isSafeHttpUrl(String(googleReviewUrl))
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Google Review URL must be a valid absolute http(s) link.',
+      });
+    }
 
     if (index === -1) {
       if (!authUser.isMaster) {
@@ -1018,9 +1180,19 @@ app.delete('/api/users/:uid', requireMasterAdmin, (req: AuthenticatedRequest, re
 
 // ================= AI Review Generation Route (Live Firestore Validated + Gemini 4) =================
 
-app.post('/api/generate-review', async (req: Request, res: Response) => {
+app.post('/api/generate-review', aiRateLimit, async (req: Request, res: Response) => {
   try {
     const { cardId, aiReviewEnabled, language, tone } = req.body || {};
+
+    const cleanCardId = typeof cardId === 'string' ? cardId.trim() : '';
+    if (!cleanCardId || !/^[a-zA-Z0-9_-]{1,32}$/.test(cleanCardId)) {
+      return res.status(400).json({
+        success: false,
+        error: 'A valid card ID is required to generate a review.',
+        message: 'A valid card ID is required to generate a review.',
+        errorCode: 'CARD_ID_REQUIRED',
+      });
+    }
 
     if (aiReviewEnabled === false) {
       return res.status(403).json({
@@ -1038,11 +1210,11 @@ app.post('/api/generate-review', async (req: Request, res: Response) => {
       });
     }
 
-    const enrichedPayload = { ...req.body };
+    const enrichedPayload = { ...req.body, cardId: cleanCardId };
 
-    if (cardId) {
+    if (cleanCardId) {
       try {
-        const { card: targetCard } = await fetchAuthoritativeCardServer(String(cardId));
+        const { card: targetCard } = await fetchAuthoritativeCardServer(cleanCardId);
         if (targetCard) {
           if (targetCard.status === 'disabled') {
             return res.status(403).json({
@@ -1084,10 +1256,17 @@ app.post('/api/generate-review', async (req: Request, res: Response) => {
             enrichedPayload.businessDescription =
               targetCard.businessDescription || targetCard.promptStarter || undefined;
           }
+        } else {
+          return res.status(404).json({
+            success: false,
+            error: 'This review stand could not be found. Please scan the QR code again.',
+            message: 'This review stand could not be found. Please scan the QR code again.',
+            errorCode: 'CARD_NOT_FOUND',
+          });
         }
       } catch (lookupErr: any) {
         console.warn(
-          `[Server] Non-fatal card enrichment notice for ${cardId}:`,
+          `[Server] Non-fatal card enrichment notice for ${cleanCardId}:`,
           lookupErr?.message || lookupErr
         );
       }
@@ -1148,7 +1327,14 @@ app.post('/api/generate-review', async (req: Request, res: Response) => {
 
 app.get('/api/ads', async (req: Request, res: Response) => {
   try {
-    const isPublic = req.query.public === 'true';
+    const requestedPublic = req.query.public === 'true';
+    // Only a verified Master Admin may see paused/scheduled campaigns.
+    let includeAll = false;
+    if (req.headers.authorization) {
+      const verified = await verifyFirebaseIdToken(req);
+      includeAll = Boolean(verified?.isMaster);
+    }
+
     let ads: any[] = [];
 
     if (serverDb) {
@@ -1162,7 +1348,7 @@ app.get('/api/ads', async (req: Request, res: Response) => {
       ads = readAds();
     }
 
-    if (isPublic) {
+    if (requestedPublic || !includeAll) {
       const now = Date.now();
       const eligible = ads
         .filter((ad) => {
@@ -1304,16 +1490,21 @@ async function handleDirectRedirectIfAllowed(
   }
 
   const subCheck = isSubscriptionAccessible(card);
-  const isAllowed = card.status === 'assigned' && subCheck.accessible && Boolean(card.googleReviewUrl);
+  const isAllowed =
+    card.status === 'assigned' &&
+    subCheck.accessible &&
+    Boolean(card.googleReviewUrl) &&
+    isSafeHttpUrl(card.googleReviewUrl);
 
   if (!isAllowed) {
-    // Do NOT redirect expired, upcoming, disabled, or unassigned cards — let SPA display proper restriction screen
+    // Do NOT redirect expired, upcoming, disabled, unassigned cards or unsafe
+    // URL schemes — let the SPA display the proper restriction screen.
     return false;
   }
 
   // Record direct redirect scan in live Cloud Firestore before redirecting
   await recordServerDirectScan(card, 'direct', 'allowed');
-  res.redirect(302, card.googleReviewUrl);
+  res.redirect(302, String(card.googleReviewUrl).trim());
   return true;
 }
 
@@ -1358,8 +1549,21 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distPath));
+    // Hashed assets are immutable; the HTML shell must always revalidate.
+    app.use(
+      express.static(distPath, {
+        index: false,
+        setHeaders: (res, filePath) => {
+          if (/[\\/]assets[\\/]/.test(filePath)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (filePath.endsWith('index.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get('*', (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

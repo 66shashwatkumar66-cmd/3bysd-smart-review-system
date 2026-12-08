@@ -1,9 +1,28 @@
 /**
  * URL utility to generate reliable, scan-ready public URLs for QR Codes and NFC tags.
+ *
+ * There is no hardcoded deployment host. Resolution order:
+ *   1. `3dbysd_custom_base_url` (admin override in the customizer)
+ *   2. the active browser origin
+ *   3. `VITE_PUBLIC_BASE_URL` (build-time env)
  */
 
-// Official Cloud Run dev url provided by AI Studio environment
-export const PUBLIC_CLOUD_DEV_URL = 'https://ais-dev-tjiubv2lfblco4uohhsdg4-90988740849.asia-east1.run.app';
+function readConfiguredBaseUrl(): string {
+  try {
+    const envUrl = (import.meta as any)?.env?.VITE_PUBLIC_BASE_URL;
+    if (typeof envUrl === 'string' && /^https?:\/\//i.test(envUrl.trim())) {
+      return envUrl.trim().replace(/\/+$/, '');
+    }
+  } catch {
+    // ignore
+  }
+  return '';
+}
+
+const CONFIGURED_PUBLIC_BASE_URL = readConfiguredBaseUrl();
+
+/** Configured production base URL, or empty when the origin must be used. */
+export const PUBLIC_CLOUD_DEV_URL = CONFIGURED_PUBLIC_BASE_URL;
 
 export function getPublicBaseUrl(): string {
   // 1. User manual override from settings/customizer (e.g. custom domain)
@@ -16,19 +35,16 @@ export function getPublicBaseUrl(): string {
     // ignore
   }
 
-  // 2. Browser check: Always use window.location.origin when in an active browser session!
+  // 2. Active browser origin is the exact host the app is mounted on.
   if (typeof window !== 'undefined' && window.location) {
-    const { origin, hostname } = window.location;
-    // If running in browser or iframe, window.location.origin is the exact server where app is mounted!
+    const { origin } = window.location;
     if (origin && origin.startsWith('http')) {
-      // If user is accessing from localhost, external phones cannot reach localhost,
-      // so if they scan from an external phone camera, PUBLIC_CLOUD_DEV_URL is available.
-      // But for in-browser testing, clicks, and simulator, return the active origin!
       return origin.replace(/\/+$/, '');
     }
   }
 
-  return PUBLIC_CLOUD_DEV_URL;
+  // 3. Build-time configuration.
+  return CONFIGURED_PUBLIC_BASE_URL;
 }
 
 /**
@@ -49,9 +65,11 @@ export function getNfcCardUrl(cardId: string): string {
 }
 
 /**
- * Returns external phone-scannable Cloud Run URL (useful if testing from physical mobile camera).
+ * Returns the phone-scannable URL. Prefers an explicitly configured public
+ * base URL; otherwise falls back to the current origin.
  */
 export function getExternalPhoneScanUrl(cardId: string): string {
   const cleanId = String(cardId).trim();
-  return `${PUBLIC_CLOUD_DEV_URL}/r/${encodeURIComponent(cleanId)}`;
+  const base = CONFIGURED_PUBLIC_BASE_URL || getPublicBaseUrl();
+  return `${base}/r/${encodeURIComponent(cleanId)}`;
 }

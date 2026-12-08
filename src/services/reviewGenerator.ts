@@ -639,9 +639,13 @@ export async function generateReviewWithGemini(
 
   const targetLanguage: ReviewLanguage =
     normalizedLangInput === 'hinglish' ? 'hinglish' : 'en';
+  // Accept the admin-facing tone vocabulary ('friendly'/'concise') as aliases of
+  // the generator vocabulary ('warm'/'direct') so saved card presets work.
+  const TONE_ALIASES: Record<string, ReviewTone> = { friendly: 'warm', concise: 'direct' };
+  const resolvedToneInput = TONE_ALIASES[normalizedToneInput] || normalizedToneInput;
   const validTones: ReviewTone[] = ['casual', 'warm', 'professional', 'enthusiastic', 'direct'];
-  const targetTone: ReviewTone = validTones.includes(normalizedToneInput as ReviewTone)
-    ? (normalizedToneInput as ReviewTone)
+  const targetTone: ReviewTone = validTones.includes(resolvedToneInput as ReviewTone)
+    ? (resolvedToneInput as ReviewTone)
     : 'casual';
   const recentDrafts = Array.isArray(input.recentDrafts)
     ? input.recentDrafts.filter((d): d is string => typeof d === 'string' && d.trim().length > 0).slice(0, 4)

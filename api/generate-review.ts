@@ -1,5 +1,56 @@
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 
+/**
+ * Best-effort per-instance rate limiting for the public AI endpoint.
+ * Serverless instances are ephemeral, so this is a burst guard, not a global
+ * quota. The durable quota belongs in the BFF (see PROJECT_INTELLIGENCE_REPORT).
+ */
+const AI_WINDOW_MS = 10 * 60_000;
+const AI_MAX_PER_IP = 30;
+const aiBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function checkAiRateLimit(ip: string): { allowed: boolean; retryAfter: number } {
+  const now = Date.now();
+  if (aiBuckets.size > 5000) {
+    for (const [key, bucket] of aiBuckets) {
+      if (bucket.resetAt <= now) aiBuckets.delete(key);
+    }
+  }
+  const bucket = aiBuckets.get(ip);
+  if (!bucket || bucket.resetAt <= now) {
+    aiBuckets.set(ip, { count: 1, resetAt: now + AI_WINDOW_MS });
+    return { allowed: true, retryAfter: 0 };
+  }
+  if (bucket.count >= AI_MAX_PER_IP) {
+    return {
+      allowed: false,
+      retryAfter: Math.max(1, Math.ceil((bucket.resetAt - now) / 1000)),
+    };
+  }
+  bucket.count += 1;
+  return { allowed: true, retryAfter: 0 };
+}
+
+function sanitizeAiBody(body: any): any {
+  if (!body || typeof body !== 'object') return {};
+  const cardId = typeof body.cardId === 'string' ? body.cardId.trim() : '';
+  const clean: any = { ...body, cardId };
+  if (typeof clean.businessName === 'string') clean.businessName = clean.businessName.trim().slice(0, 160);
+  if (typeof clean.category === 'string') clean.category = clean.category.trim().slice(0, 160);
+  if (typeof clean.businessDescription === 'string') clean.businessDescription = clean.businessDescription.trim().slice(0, 1000);
+  if (typeof clean.notes === 'string') clean.notes = clean.notes.trim().slice(0, 400);
+  if (Array.isArray(clean.tags)) {
+    clean.tags = clean.tags.filter((t: unknown) => typeof t === 'string').map((t: string) => t.trim()).filter(Boolean).slice(0, 25);
+  }
+  if (Array.isArray(clean.keywords)) {
+    clean.keywords = clean.keywords.filter((t: unknown) => typeof t === 'string').map((t: string) => t.trim()).filter(Boolean).slice(0, 25);
+  }
+  if (Array.isArray(clean.recentDrafts)) {
+    clean.recentDrafts = clean.recentDrafts.filter((t: unknown) => typeof t === 'string').slice(0, 5);
+  }
+  return clean;
+}
+
 type ReviewLanguage = 'en' | 'hinglish';
 type ReviewTone = 'casual' | 'warm' | 'professional' | 'enthusiastic' | 'direct';
 
@@ -301,9 +352,12 @@ async function generateReviewServerless(input: GenerateReviewInput): Promise<Gen
   }
 
   const targetLanguage: ReviewLanguage = normalizedLangInput === 'hinglish' ? 'hinglish' : 'en';
+  // Admin presets use 'friendly'/'concise'; map them onto generator tones.
+  const TONE_ALIASES: Record<string, ReviewTone> = { friendly: 'warm', concise: 'direct' };
+  const resolvedToneInput = TONE_ALIASES[normalizedToneInput] || normalizedToneInput;
   const validTones: ReviewTone[] = ['casual', 'warm', 'professional', 'enthusiastic', 'direct'];
-  const targetTone: ReviewTone = validTones.includes(normalizedToneInput as ReviewTone)
-    ? (normalizedToneInput as ReviewTone)
+  const targetTone: ReviewTone = validTones.includes(resolvedToneInput as ReviewTone)
+    ? (resolvedToneInput as ReviewTone)
     : 'casual';
   const recentDrafts = Array.isArray(input.recentDrafts)
     ? input.recentDrafts.filter((d): d is string => typeof d === 'string' && d.trim().length > 0).slice(0, 4)
@@ -676,10 +730,11 @@ Random variation seed: ${randomSeed}.`;
  * with ERR_MODULE_NOT_FOUND on serverless cold starts.
  */
 export default async function handler(req: any, res: any) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  // Same-origin only: the SPA never needs cross-origin access to this function.
   res.setHeader('Content-Type', 'application/json');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
 
   if (req.method === 'OPTIONS') {
     return res.status(204).end();
@@ -692,6 +747,19 @@ export default async function handler(req: any, res: any) {
       error: msg,
       message: msg,
       errorCode: 'METHOD_NOT_ALLOWED',
+    });
+  }
+
+  const forwardedFor = String(req.headers['x-forwarded-for'] || req.headers['x-real-ip'] || 'unknown');
+  const clientIp = forwardedFor.split(',')[0].trim() || 'unknown';
+  const limit = checkAiRateLimit(clientIp);
+  if (!limit.allowed) {
+    res.setHeader('Retry-After', String(limit.retryAfter));
+    return res.status(429).json({
+      success: false,
+      error: 'Too many review requests. Please wait a few minutes and try again.',
+      message: 'Too many review requests. Please wait a few minutes and try again.',
+      errorCode: 'RATE_LIMITED',
     });
   }
 
@@ -711,7 +779,17 @@ export default async function handler(req: any, res: any) {
       }
     }
 
-    const result = await generateReviewServerless(body && typeof body === 'object' ? body : {});
+    const sanitized = sanitizeAiBody(body);
+    if (!/^[a-zA-Z0-9_-]{1,32}$/.test(sanitized.cardId)) {
+      return res.status(400).json({
+        success: false,
+        error: 'A valid card ID is required to generate a review.',
+        message: 'A valid card ID is required to generate a review.',
+        errorCode: 'CARD_ID_REQUIRED',
+      });
+    }
+
+    const result = await generateReviewServerless(sanitized);
     if (!result.success) {
       const statusCode = mapErrorCodeToStatus(result.errorCode, result.error);
       return res.status(statusCode).json(result);

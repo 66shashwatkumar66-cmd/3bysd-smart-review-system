@@ -3,6 +3,7 @@ import { X, ExternalLink, HelpCircle, Check, MapPin, Store, Sparkles, Radio, Cop
 import { CardRecord, AdminUser, UserProfile } from '../types';
 import { getCardScanUrl } from '../utils/url';
 import { validateWhatsAppInput, validateInstagramInput } from '../utils/socialLinks';
+import { isSafeHttpUrl } from '../utils/safeUrl';
 import {
   getSubscriptionStatus,
   validateSubscriptionDates,
@@ -95,6 +96,11 @@ export const AssignCardModal: React.FC<AssignCardModalProps> = ({
         setError('Please enter the direct Google Review URL for this business.');
         return;
       }
+    }
+
+    if (googleReviewUrl.trim() && !isSafeHttpUrl(googleReviewUrl)) {
+      setError('The Google Review URL must be a full https:// link (e.g. https://g.page/r/...).');
+      return;
     }
 
     if (whatsapp.trim()) {

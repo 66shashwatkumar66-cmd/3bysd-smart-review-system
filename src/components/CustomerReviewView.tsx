@@ -2,6 +2,7 @@ import React, { useState, useEffect, useId, useRef, useMemo } from 'react';
 import { CardRecord, ReviewLanguage, ReviewTone, Advertisement } from '../types';
 import { generateAiReview, extractErrorMessage, extractReviewText } from '../utils/api';
 import { fetchAds, recordAdImpression, recordAdClick, isSafeUrl } from '../utils/adsApi';
+import { isSafeHttpUrl } from '../utils/safeUrl';
 import {
   Star,
   Sparkles,
@@ -463,6 +464,12 @@ export const CustomerReviewView: React.FC<CustomerReviewViewProps> = ({
     }
   };
 
+  // Single guarded destination: never render or navigate to a non-http(s) URL.
+  const safeGoogleReviewUrl = useMemo(
+    () => (isSafeHttpUrl(card?.googleReviewUrl) ? String(card?.googleReviewUrl).trim() : ''),
+    [card?.googleReviewUrl]
+  );
+
   const handleCopyAndRedirect = async () => {
     const reviewToCopy = generatedReview.trim();
 
@@ -478,11 +485,11 @@ export const CustomerReviewView: React.FC<CustomerReviewViewProps> = ({
     setRedirected(true);
 
     // Open target Google Review URL if configured
-    if (card?.googleReviewUrl) {
+    if (safeGoogleReviewUrl) {
       if (isSimulator) {
-        window.open(card.googleReviewUrl, '_blank', 'noopener,noreferrer');
+        window.open(safeGoogleReviewUrl, '_blank', 'noopener,noreferrer');
       } else {
-        window.location.href = card.googleReviewUrl;
+        window.location.href = safeGoogleReviewUrl;
       }
     }
   };
@@ -769,9 +776,9 @@ export const CustomerReviewView: React.FC<CustomerReviewViewProps> = ({
             </span>
           )}
 
-          {card?.googleReviewUrl && (
+          {safeGoogleReviewUrl && (
             <a
-              href={card.googleReviewUrl}
+              href={safeGoogleReviewUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="text-[11px] font-semibold text-[#1A73E8] hover:underline flex items-center gap-1"
@@ -1258,13 +1265,13 @@ export const CustomerReviewView: React.FC<CustomerReviewViewProps> = ({
                   </button>
 
                   {/* Fallback button if browser popup blocker or mobile tab didn't navigate */}
-                  {redirected && card?.googleReviewUrl && (
+                  {redirected && safeGoogleReviewUrl && (
                     <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-center space-y-1.5 animate-fadeIn">
                       <p className="text-xs text-emerald-900 font-semibold">
                         Draft copied to your clipboard! Paste into Google:
                       </p>
                       <a
-                        href={card.googleReviewUrl}
+                        href={safeGoogleReviewUrl}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#34A853] text-white text-xs font-bold hover:bg-emerald-700 transition-colors shadow-2xs"
@@ -1278,10 +1285,10 @@ export const CustomerReviewView: React.FC<CustomerReviewViewProps> = ({
               )}
 
               {/* Option to skip AI directly to Google */}
-              {card?.googleReviewUrl && (
+              {safeGoogleReviewUrl && (
                 <div className="text-center pt-1">
                   <a
-                    href={card.googleReviewUrl}
+                    href={safeGoogleReviewUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="text-[11px] text-slate-400 hover:text-[#1A73E8] transition-colors inline-flex items-center gap-1"
@@ -1309,9 +1316,9 @@ export const CustomerReviewView: React.FC<CustomerReviewViewProps> = ({
               </p>
             </div>
 
-            {card?.googleReviewUrl ? (
+            {safeGoogleReviewUrl ? (
               <a
-                href={card.googleReviewUrl}
+                href={safeGoogleReviewUrl}
                 target={isSimulator ? '_blank' : '_self'}
                 rel="noopener noreferrer"
                 className="w-full h-12 rounded-2xl bg-[#1A73E8] hover:bg-[#1557B0] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-md shadow-blue-500/20 active:scale-[0.98] transition-all"

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { CardRecord, AdminUser, UserProfile } from './types';
 import {
   fetchCards,
@@ -24,20 +24,45 @@ import {
 import { auth, onAuthStateChanged, signOut, getRedirectResult } from './firebase';
 import { AdminHeader, AdminTabId } from './components/AdminHeader';
 import { CardsTable } from './components/CardsTable';
-import { BatchGeneratorModal } from './components/BatchGeneratorModal';
-import { AssignCardModal } from './components/AssignCardModal';
-import { PrintSheetView } from './components/PrintSheetView';
-import { CustomerReviewView } from './components/CustomerReviewView';
-import { MobileSimulatorModal } from './components/MobileSimulatorModal';
 import { AdminStatsWidget } from './components/AdminStatsWidget';
-import { NfcGeneratorView } from './components/NfcGeneratorView';
-import { ReviewCustomizerView } from './components/ReviewCustomizerView';
-import { MasterAdminView } from './components/MasterAdminView';
-import { UsersManagementView } from './components/UsersManagementView';
-import { AdvertisementManagementView } from './components/AdvertisementManagementView';
-import { ScanLogsView } from './components/ScanLogsView';
+import { CustomerReviewView } from './components/CustomerReviewView';
 import { SlidingSidebar } from './components/SlidingSidebar';
 import { AuthGateway } from './components/AuthGateway';
+
+// Admin-only heavy screens are code-split so the customer review page (the
+// path every QR scan hits) loads the smallest possible bundle.
+const BatchGeneratorModal = lazy(() =>
+  import('./components/BatchGeneratorModal').then((m) => ({ default: m.BatchGeneratorModal }))
+);
+const AssignCardModal = lazy(() =>
+  import('./components/AssignCardModal').then((m) => ({ default: m.AssignCardModal }))
+);
+const PrintSheetView = lazy(() =>
+  import('./components/PrintSheetView').then((m) => ({ default: m.PrintSheetView }))
+);
+const MobileSimulatorModal = lazy(() =>
+  import('./components/MobileSimulatorModal').then((m) => ({ default: m.MobileSimulatorModal }))
+);
+const NfcGeneratorView = lazy(() =>
+  import('./components/NfcGeneratorView').then((m) => ({ default: m.NfcGeneratorView }))
+);
+const ReviewCustomizerView = lazy(() =>
+  import('./components/ReviewCustomizerView').then((m) => ({ default: m.ReviewCustomizerView }))
+);
+const MasterAdminView = lazy(() =>
+  import('./components/MasterAdminView').then((m) => ({ default: m.MasterAdminView }))
+);
+const UsersManagementView = lazy(() =>
+  import('./components/UsersManagementView').then((m) => ({ default: m.UsersManagementView }))
+);
+const AdvertisementManagementView = lazy(() =>
+  import('./components/AdvertisementManagementView').then((m) => ({
+    default: m.AdvertisementManagementView,
+  }))
+);
+const ScanLogsView = lazy(() =>
+  import('./components/ScanLogsView').then((m) => ({ default: m.ScanLogsView }))
+);
 import { exportCardsToCsv } from './utils/csv';
 import {
   QrCode,
@@ -691,6 +716,16 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col w-full max-w-full overflow-x-hidden min-w-0">
+      <Suspense
+        fallback={
+          <div className="min-h-screen flex items-center justify-center bg-[#F8FAFC]">
+            <div className="flex items-center gap-3 text-slate-500 text-sm font-medium">
+              <span className="w-5 h-5 rounded-full border-2 border-slate-300 border-t-[#1A73E8] animate-spin" />
+              Loading…
+            </div>
+          </div>
+        }
+      >
       {/* Top Admin Navigation */}
       <AdminHeader
         currentTab={currentTab}
@@ -1075,6 +1110,7 @@ export default function App() {
         onOpenBatchModal={() => setIsBatchModalOpen(true)}
         onExportCsv={() => exportCardsToCsv(displayedCards)}
       />
+      </Suspense>
     </div>
   );
 }
