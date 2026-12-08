@@ -34,7 +34,7 @@ The audit found 144 issues (0 Critical · 48 High · 70 Medium · 26 Low). This 
 | CI | none | GitHub Actions: install → typecheck → build | added |
 | `npm start` | `node server.ts` (**cannot run TypeScript**) | `node server.js` (esbuild bundle) | fixed |
 
-**Honest headline:** the app is materially safer, and the customer QR page — the one route every scan hits — now ships **~25% less compressed JavaScript** because Auth, the admin API layer and the admin shell are no longer on that path. The admin workspace is unchanged. It is **not yet "fully production-ready"**: the authoritative Firestore rules, the committed PII, the unauthenticated server Firestore identity, and the public AI quota still require privileged/external operations (§6).
+**Honest headline:** the app is materially safer, and the customer QR page — the one route every scan hits — now ships **30.5% less compressed JavaScript** because Auth, the QR library, the admin API layer and the admin shell are no longer on that path; fonts are same-origin. The admin workspace also shrank by 12.7%. It is **not yet "fully production-ready"**: the authoritative Firestore rules, the committed PII, the unauthenticated server Firestore identity, and the public AI quota still require privileged/external operations (§6).
 
 ---
 
