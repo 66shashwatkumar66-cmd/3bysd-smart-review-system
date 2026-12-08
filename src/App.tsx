@@ -453,7 +453,11 @@ export default function App() {
       } else {
         const created = await createAdmin(adminData);
         if (created) {
-          setAdmins((prev) => [...prev, created]);
+          setAdmins((prev) =>
+            prev.some((a) => a.id === created.id)
+              ? prev.map((a) => (a.id === created.id ? created : a))
+              : [...prev, created]
+          );
           showNotice('success', `Registered sub-admin "${created.name}".`);
         }
       }

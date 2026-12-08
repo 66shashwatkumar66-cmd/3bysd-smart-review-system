@@ -14,6 +14,7 @@ export interface GenerateReviewInput {
   recentDrafts?: string[];
   cardId?: string;
   aiReviewEnabled?: boolean;
+  requestId?: string;
 }
 
 export interface GenerateReviewOutput {
@@ -26,6 +27,185 @@ export interface GenerateReviewOutput {
   errorCode?: string;
   toneUsed?: ReviewTone;
   languageUsed?: ReviewLanguage;
+  requestId?: string;
+}
+
+export interface ReviewFailureDiagnostic {
+  timestamp: string;
+  requestId: string;
+  cardId: string;
+  provider: 'google-gemini';
+  model: string;
+  httpStatus: number | null;
+  errorCategory: string;
+  durationMs: number;
+  retryCount: number;
+}
+
+export function extractGeminiHttpStatus(err: any): number | null {
+  const direct = Number(err?.status || err?.statusCode || err?.code || 0);
+  if (Number.isFinite(direct) && direct >= 400 && direct <= 599) {
+    return direct;
+  }
+  const msg = String(err?.message || '');
+  const codeMatch = msg.match(/"code"\s*:\s*(\d{3})/) || msg.match(/\bHTTP[_\s]?(\d{3})\b/i);
+  if (codeMatch) {
+    const parsed = Number(codeMatch[1]);
+    if (parsed >= 400 && parsed <= 599) return parsed;
+  }
+  return null;
+}
+
+export function classifyGeminiError(err: any): {
+  httpStatus: number | null;
+  errorCategory: string;
+  errorCode: string;
+  transient: boolean;
+  userMessage: string;
+} {
+  const httpStatus = extractGeminiHttpStatus(err);
+  const rawMsg = String(err?.message || '');
+  const lower = rawMsg.toLowerCase();
+
+  // Permanent auth / API key failures — never retry
+  if (
+    httpStatus === 401 ||
+    httpStatus === 403 ||
+    rawMsg.includes('PERMISSION_DENIED') ||
+    rawMsg.includes('API_KEY_INVALID') ||
+    lower.includes('api key not valid') ||
+    lower.includes('api key is missing')
+  ) {
+    return {
+      httpStatus: httpStatus || 403,
+      errorCategory: 'auth_or_api_key',
+      errorCode: rawMsg.includes('API_KEY') ? 'API_KEY_INVALID' : 'PERMISSION_DENIED',
+      transient: false,
+      userMessage:
+        'AI review service is temporarily unavailable due to a server configuration issue. Please try again shortly or skip directly to Google.',
+    };
+  }
+
+  // Permanent bad request — never retry
+  if (httpStatus === 400 || rawMsg.includes('INVALID_ARGUMENT')) {
+    return {
+      httpStatus: 400,
+      errorCategory: 'invalid_request',
+      errorCode: 'INVALID_ARGUMENT',
+      transient: false,
+      userMessage: 'Unable to process the selected review options. Please adjust your selection and tap Try Again.',
+    };
+  }
+
+  // Hard daily/account-disabled quota exhaustion — never retry.
+  // Note: Gemini per-minute (RPM) 429 errors also include boilerplate text like
+  // "plan and billing" or "quota exceeded for metric" with a short retry window and per-model buckets.
+  // Those must remain transient so dual-model failover (separate RPM bucket) and jittered backoff recover.
+  const isRateLimitStatus =
+    httpStatus === 429 ||
+    rawMsg.includes('RESOURCE_EXHAUSTED') ||
+    lower.includes('rate limit') ||
+    lower.includes('too many requests');
+  const isPerMinuteBurstHint =
+    lower.includes('per minute') ||
+    lower.includes('per_minute') ||
+    lower.includes('requestsperminute') ||
+    lower.includes('please retry in');
+  const isHardAccountQuota =
+    isRateLimitStatus &&
+    !isPerMinuteBurstHint &&
+    (lower.includes('daily limit') ||
+      lower.includes('per day') ||
+      lower.includes('per_day') ||
+      lower.includes('requestsperday') ||
+      lower.includes('billing account') ||
+      lower.includes('limit: 0'));
+
+  if (isHardAccountQuota) {
+    return {
+      httpStatus: 429,
+      errorCategory: 'quota_exhausted',
+      errorCode: 'QUOTA_EXHAUSTED',
+      transient: false,
+      userMessage: 'The AI review service has temporarily reached its usage limit. Please try again later or skip directly to Google.',
+    };
+  }
+
+  // Transient rate limit / per-model RPM burst (429)
+  if (isRateLimitStatus) {
+    return {
+      httpStatus: 429,
+      errorCategory: 'rate_limit',
+      errorCode: 'RESOURCE_EXHAUSTED',
+      transient: true,
+      userMessage: 'The AI review service is busy right now. Please wait a few seconds and tap Try Again.',
+    };
+  }
+
+  // Timeout
+  if (httpStatus === 504 || lower.includes('timed out') || rawMsg.includes('DEADLINE_EXCEEDED') || lower.includes('etimedout')) {
+    return {
+      httpStatus: httpStatus || 504,
+      errorCategory: 'timeout',
+      errorCode: 'TIMEOUT',
+      transient: true,
+      userMessage: 'Review generation timed out. Please tap Try Again.',
+    };
+  }
+
+  // Empty response from model (transient — retry/failover)
+  if (lower.includes('empty response') || rawMsg.includes('EMPTY_RESPONSE')) {
+    return {
+      httpStatus: httpStatus,
+      errorCategory: 'empty_response',
+      errorCode: 'EMPTY_RESPONSE',
+      transient: true,
+      userMessage: 'The AI service returned an empty draft. Please tap Try Again.',
+    };
+  }
+
+  // Model unavailable / 404 on one model (transient across dual-model failover)
+  if (httpStatus === 404 || rawMsg.includes('NOT_FOUND')) {
+    return {
+      httpStatus: 404,
+      errorCategory: 'model_not_found',
+      errorCode: 'MODEL_NOT_FOUND',
+      transient: true,
+      userMessage: 'The AI review service is temporarily unavailable. Please tap Try Again in a moment.',
+    };
+  }
+
+  // Transient 5xx / overload / network instability
+  if (
+    httpStatus === 503 ||
+    httpStatus === 502 ||
+    httpStatus === 500 ||
+    rawMsg.includes('UNAVAILABLE') ||
+    rawMsg.includes('INTERNAL') ||
+    lower.includes('high demand') ||
+    lower.includes('overloaded') ||
+    lower.includes('fetch failed') ||
+    lower.includes('econnreset') ||
+    lower.includes('enotfound') ||
+    lower.includes('socket') ||
+    lower.includes('network')
+  ) {
+    return {
+      httpStatus: httpStatus || 503,
+      errorCategory: httpStatus === 503 || rawMsg.includes('UNAVAILABLE') ? 'provider_unavailable' : 'upstream_5xx_or_network',
+      errorCode: httpStatus ? `HTTP_${httpStatus}` : 'UPSTREAM_ERROR',
+      transient: true,
+      userMessage: 'The AI review service is temporarily unavailable. Please tap Try Again in a moment.',
+    };
+  }
+
+  return {
+    httpStatus,
+    errorCategory: 'unknown_upstream_error',
+    errorCode: httpStatus ? `HTTP_${httpStatus}` : 'UPSTREAM_ERROR',
+    transient: false,
+    userMessage: 'The AI review service is temporarily unavailable. Please tap Try Again in a moment.',
+  };
 }
 
 /**
@@ -550,6 +730,32 @@ ${tagsList.length > 0 ? `Selected Highlights to include: ${tagsList.join(', ')}`
 ${safeNotes ? `Customer Personal Detail: "${safeNotes}"` : ''}
 Random variation seed: ${randomSeed}.`;
 
+  const requestId =
+    (typeof input.requestId === 'string' && input.requestId.trim()) ||
+    `rev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const safeCardId = input.cardId ? String(input.cardId).trim().slice(0, 64) : 'unspecified';
+  const startedAt = Date.now();
+
+  const logFailureDiagnostic = (params: {
+    model: string;
+    httpStatus: number | null;
+    errorCategory: string;
+    retryCount: number;
+  }) => {
+    const record: ReviewFailureDiagnostic = {
+      timestamp: new Date().toISOString(),
+      requestId,
+      cardId: safeCardId,
+      provider: 'google-gemini',
+      model: params.model,
+      httpStatus: params.httpStatus,
+      errorCategory: params.errorCategory,
+      durationMs: Date.now() - startedAt,
+      retryCount: params.retryCount,
+    };
+    console.error('[3DBYSD AI DIAGNOSTIC]', JSON.stringify(record));
+  };
+
   const geminiApiKey = (
     process.env.GEMINI_API_KEY ||
     process.env.GOOGLE_API_KEY ||
@@ -558,7 +764,12 @@ Random variation seed: ${randomSeed}.`;
   ).trim();
 
   if (!geminiApiKey) {
-    console.error('[3DBYSD AI] Missing Gemini API key in server environment.');
+    logFailureDiagnostic({
+      model: 'none',
+      httpStatus: 503,
+      errorCategory: 'api_key_missing',
+      retryCount: 0,
+    });
     const configMsg =
       'AI review service is temporarily unavailable due to a server configuration issue. Please try again shortly or skip directly to Google.';
     return {
@@ -566,8 +777,12 @@ Random variation seed: ${randomSeed}.`;
       error: configMsg,
       message: configMsg,
       errorCode: 'API_KEY_MISSING',
+      requestId,
     };
   }
+
+  let lastAttemptedModel = 'gemini-3.1-flash-lite';
+  let retryCount = 0;
 
   try {
     const ai = new GoogleGenAI({
@@ -579,7 +794,13 @@ Random variation seed: ${randomSeed}.`;
       },
     });
 
+    const TOTAL_BUDGET_MS = 24000;
+    const getRemainingBudgetMs = () => TOTAL_BUDGET_MS - (Date.now() - startedAt);
+    const computeJitterDelay = (baseMs: number, spreadMs: number) =>
+      Math.round(baseMs + Math.random() * spreadMs);
+
     const callGeminiModel = async (modelName: string, timeoutMs: number): Promise<string> => {
+      lastAttemptedModel = modelName;
       const config: Record<string, any> = {
         systemInstruction: systemPrompt,
       };
@@ -602,7 +823,11 @@ Random variation seed: ${randomSeed}.`;
         });
         const response = await Promise.race([geminiPromise, timeoutPromise]);
         const rawText = typeof response?.text === 'string' ? response.text : '';
-        return rawText.trim().replace(/^["'`]+|["'`]+$/g, '').trim();
+        const cleaned = rawText.trim().replace(/^["'`]+|["'`]+$/g, '').trim();
+        if (!cleaned) {
+          throw new Error(`Empty response from ${modelName}`);
+        }
+        return cleaned;
       } finally {
         if (timeoutId !== undefined) {
           clearTimeout(timeoutId);
@@ -610,32 +835,16 @@ Random variation seed: ${randomSeed}.`;
       }
     };
 
-    const isTransientError = (err: any): boolean => {
-      const status = Number(err?.status || err?.code || 0);
-      const msg = String(err?.message || '');
-      return (
-        status === 503 ||
-        status === 502 ||
-        status === 504 ||
-        status === 429 ||
-        status === 500 ||
-        status === 404 ||
-        msg.includes('UNAVAILABLE') ||
-        msg.includes('DEADLINE_EXCEEDED') ||
-        msg.includes('timed out') ||
-        msg.includes('fetch failed')
-      );
-    };
-
     const callWithResilience = async (fastOnly: boolean = false): Promise<string> => {
       if (fastOnly) {
-        return await callGeminiModel('gemini-3.1-flash-lite', 9000);
+        const remaining = getRemainingBudgetMs();
+        if (remaining < 3500) return '';
+        return await callGeminiModel('gemini-3.1-flash-lite', Math.min(7500, remaining));
       }
 
-      // Hedged dual-model execution:
-      // 1. Start gemini-3.1-flash-lite immediately (1 API call on normal fast responses ~1.5-4s).
-      // 2. If it hasn't replied within 4.5s or fails with a transient error, launch gemini-4-hydrogen in parallel;
-      //    whichever returns valid review text first wins!
+      // Round 1: Hedged dual-model race.
+      // Starts gemini-3.1-flash-lite immediately (1 API call on normal fast ~1.1-3.3s responses).
+      // If it fails transiently or exceeds 3.5s, hedges gemini-4-hydrogen in parallel; first valid text wins.
       const raceHedged = (): Promise<string> =>
         new Promise((resolve, reject) => {
           let settled = false;
@@ -659,28 +868,30 @@ Random variation seed: ${randomSeed}.`;
             resolve(text);
           };
 
-          const onAttemptDone = (err?: any) => {
+          const onAttemptError = (modelName: string, err: any) => {
             completedCount++;
-            if (err) {
-              lastError = err;
-              if (!isTransientError(err)) {
-                if (!settled) {
-                  settled = true;
-                  cleanup();
-                  reject(err);
-                }
-                return;
+            lastError = err;
+            const classified = classifyGeminiError(err);
+
+            if (!classified.transient) {
+              if (!settled) {
+                settled = true;
+                cleanup();
+                reject(err);
               }
-              if (!hedgeStarted && !settled) {
-                startHedge();
-                return;
-              }
+              return;
             }
+
+            if (!hedgeStarted && !settled) {
+              retryCount++;
+              startHedge();
+              return;
+            }
+
             if (!settled && completedCount >= totalLaunched && hedgeStarted) {
               settled = true;
               cleanup();
-              if (lastError) reject(lastError);
-              else resolve('');
+              reject(lastError);
             }
           };
 
@@ -689,44 +900,85 @@ Random variation seed: ${randomSeed}.`;
             hedgeStarted = true;
             totalLaunched = 2;
             cleanup();
-            callGeminiModel('gemini-4-hydrogen', 13000)
-              .then((text) => {
-                if (text) finishSuccess(text);
-                else onAttemptDone(new Error('Empty response from fallback model'));
-              })
-              .catch((err) => onAttemptDone(err));
+            callGeminiModel('gemini-4-hydrogen', 9500)
+              .then((text) => finishSuccess(text))
+              .catch((err) => onAttemptError('gemini-4-hydrogen', err));
           };
 
-          hedgeTimer = setTimeout(startHedge, 4500);
+          hedgeTimer = setTimeout(startHedge, 3500);
 
-          callGeminiModel('gemini-3.1-flash-lite', 13000)
-            .then((text) => {
-              if (text) finishSuccess(text);
-              else onAttemptDone(new Error('Empty response from primary model'));
-            })
-            .catch((err) => onAttemptDone(err));
+          callGeminiModel('gemini-3.1-flash-lite', 7500)
+            .then((text) => finishSuccess(text))
+            .catch((err) => onAttemptError('gemini-3.1-flash-lite', err));
         });
 
+      let lastErr: any = null;
       try {
         const text = await raceHedged();
         if (text) return text;
       } catch (err: any) {
-        if (!isTransientError(err)) {
+        lastErr = err;
+        const classified = classifyGeminiError(err);
+        if (!classified.transient) {
           throw err;
         }
-        // Final bounded retry on fast model after a brief backoff
-        await new Promise((r) => setTimeout(r, 350));
-        return await callGeminiModel('gemini-3.1-flash-lite', 9000);
       }
 
+      // Rounds 2-5: Bounded exponential backoff with jitter alternating models within the 24s budget.
+      // Step 5 only executes when earlier attempts failed quickly (e.g., fast 429/503 bursts) and >=5.5s remains.
+      const retrySchedule: Array<{
+        model: string;
+        baseDelayMs: number;
+        jitterMs: number;
+        maxTimeoutMs: number;
+        minBudgetRequiredMs: number;
+      }> = [
+        { model: 'gemini-3.1-flash-lite', baseDelayMs: 600, jitterMs: 500, maxTimeoutMs: 7000, minBudgetRequiredMs: 5000 },
+        { model: 'gemini-4-hydrogen', baseDelayMs: 1200, jitterMs: 800, maxTimeoutMs: 8500, minBudgetRequiredMs: 5000 },
+        { model: 'gemini-3.1-flash-lite', baseDelayMs: 2000, jitterMs: 1000, maxTimeoutMs: 7000, minBudgetRequiredMs: 4500 },
+        { model: 'gemini-4-hydrogen', baseDelayMs: 2600, jitterMs: 1200, maxTimeoutMs: 7500, minBudgetRequiredMs: 5500 },
+      ];
+
+      for (const step of retrySchedule) {
+        const prevClass = classifyGeminiError(lastErr);
+        const delayMs =
+          prevClass.errorCategory === 'rate_limit'
+            ? computeJitterDelay(step.baseDelayMs * 1.6, step.jitterMs)
+            : computeJitterDelay(step.baseDelayMs, step.jitterMs);
+
+        const remainingBeforeDelay = getRemainingBudgetMs();
+        if (remainingBeforeDelay - delayMs < step.minBudgetRequiredMs) {
+          break;
+        }
+
+        await new Promise((r) => setTimeout(r, delayMs));
+        retryCount++;
+
+        const remainingForCall = getRemainingBudgetMs();
+        if (remainingForCall < 3500) {
+          break;
+        }
+
+        try {
+          const text = await callGeminiModel(step.model, Math.min(step.maxTimeoutMs, remainingForCall - 250));
+          if (text) return text;
+        } catch (err: any) {
+          lastErr = err;
+          const classified = classifyGeminiError(err);
+          if (!classified.transient) {
+            throw err;
+          }
+        }
+      }
+
+      if (lastErr) throw lastErr;
       return '';
     };
 
-    const startedAt = Date.now();
     let candidateReview = await callWithResilience(false);
 
     // If a fresh variation was requested and came back too similar while we still have time budget, try one quick fast-model variation
-    if (candidateReview && recentDrafts.length > 0 && Date.now() - startedAt < 10000) {
+    if (candidateReview && recentDrafts.length > 0 && Date.now() - startedAt < 9000) {
       const isTooSimilar = recentDrafts.some((draft) => computeTextSimilarity(candidateReview, draft) > 0.72);
       if (isTooSimilar) {
         try {
@@ -748,58 +1000,39 @@ Random variation seed: ${randomSeed}.`;
         source: 'gemini',
         toneUsed: targetTone,
         languageUsed: targetLanguage,
+        requestId,
       };
     }
 
+    logFailureDiagnostic({
+      model: lastAttemptedModel,
+      httpStatus: 502,
+      errorCategory: 'empty_response',
+      retryCount,
+    });
     const emptyMsg = 'The AI service returned an empty draft. Please tap Try Again.';
     return {
       success: false,
       error: emptyMsg,
       message: emptyMsg,
       errorCode: 'EMPTY_RESPONSE',
+      requestId,
     };
   } catch (geminiError: any) {
-    const status = Number(geminiError?.status || geminiError?.code || 0);
-    const rawMsg = String(geminiError?.message || '');
-    console.error('[3DBYSD AI] Gemini generation failed:', status || 'unknown', rawMsg);
+    const classified = classifyGeminiError(geminiError);
+    logFailureDiagnostic({
+      model: lastAttemptedModel,
+      httpStatus: classified.httpStatus,
+      errorCategory: classified.errorCategory,
+      retryCount,
+    });
 
-    if (rawMsg.includes('timed out') || rawMsg.includes('DEADLINE_EXCEEDED') || status === 504) {
-      const msg = 'Review generation timed out. Please tap Try Again.';
-      return { success: false, error: msg, message: msg, errorCode: 'TIMEOUT' };
-    }
-    if (
-      status === 403 ||
-      rawMsg.includes('PERMISSION_DENIED') ||
-      rawMsg.includes('API_KEY_INVALID') ||
-      rawMsg.includes('API key not valid')
-    ) {
-      const msg =
-        'AI review service is temporarily unavailable due to a server configuration issue. Please try again shortly or skip directly to Google.';
-      return {
-        success: false,
-        error: msg,
-        message: msg,
-        errorCode: rawMsg.includes('API_KEY') ? 'API_KEY_INVALID' : 'PERMISSION_DENIED',
-      };
-    }
-    if (status === 404 || rawMsg.includes('NOT_FOUND')) {
-      const msg = 'The AI review service is temporarily unavailable. Please tap Try Again in a moment.';
-      return { success: false, error: msg, message: msg, errorCode: 'MODEL_NOT_FOUND' };
-    }
-    if (status === 429 || rawMsg.includes('RESOURCE_EXHAUSTED')) {
-      const msg = 'The AI review service is busy right now. Please wait a few seconds and tap Try Again.';
-      return { success: false, error: msg, message: msg, errorCode: 'RESOURCE_EXHAUSTED' };
-    }
-    if (status === 400 || rawMsg.includes('INVALID_ARGUMENT')) {
-      const msg = 'Unable to process the selected review options. Please adjust your selection and tap Try Again.';
-      return { success: false, error: msg, message: msg, errorCode: 'INVALID_ARGUMENT' };
-    }
-    const msg = 'The AI review service is temporarily unavailable. Please tap Try Again in a moment.';
     return {
       success: false,
-      error: msg,
-      message: msg,
-      errorCode: status ? `HTTP_${status}` : 'UPSTREAM_ERROR',
+      error: classified.userMessage,
+      message: classified.userMessage,
+      errorCode: classified.errorCode,
+      requestId,
     };
   }
 }

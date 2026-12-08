@@ -178,6 +178,7 @@ export const CustomerReviewView: React.FC<CustomerReviewViewProps> = ({
   // Concurrency, debounce & race-condition control for AI review generation
   const abortControllerRef = useRef<AbortController | null>(null);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const inFlightRef = useRef<boolean>(false);
   const requestIdRef = useRef<number>(0);
 
   const clearPendingDebounce = () => {
@@ -264,6 +265,7 @@ export const CustomerReviewView: React.FC<CustomerReviewViewProps> = ({
         abortControllerRef.current.abort();
         abortControllerRef.current = null;
       }
+      inFlightRef.current = false;
       requestIdRef.current += 1;
       setSelectedTags([]);
       setRating(5);
@@ -324,13 +326,13 @@ export const CustomerReviewView: React.FC<CustomerReviewViewProps> = ({
     // Do not generate if required options (language and tone) are not selected
     if (!activeTone || !activeLang) return;
 
-    // Prevent duplicate explicit button clicks while the exact same request is already in flight
+    // Prevent duplicate explicit button clicks (including rapid mobile double-taps before re-render)
     const isExplicitButtonClick =
       explicitTone === undefined &&
       explicitLang === undefined &&
       explicitRating === undefined &&
       explicitTags === undefined;
-    if (isExplicitButtonClick && isGenerating) {
+    if (isExplicitButtonClick && (isGenerating || inFlightRef.current)) {
       return;
     }
 
@@ -349,6 +351,7 @@ export const CustomerReviewView: React.FC<CustomerReviewViewProps> = ({
     }
     const controller = new AbortController();
     abortControllerRef.current = controller;
+    inFlightRef.current = true;
     const currentRequestId = ++requestIdRef.current;
 
     setIsGenerating(true);
@@ -406,6 +409,7 @@ export const CustomerReviewView: React.FC<CustomerReviewViewProps> = ({
       );
     } finally {
       if (currentRequestId === requestIdRef.current) {
+        inFlightRef.current = false;
         setIsGenerating(false);
       }
     }

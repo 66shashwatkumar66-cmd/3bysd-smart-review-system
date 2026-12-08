@@ -1,4 +1,4 @@
-import React, { useState, useId } from 'react';
+import React, { useState, useId, useMemo } from 'react';
 import { CardRecord, AdminUser, AdminPermissions, UserProfile } from '../types';
 import {
   Shield,
@@ -250,8 +250,18 @@ export const MasterAdminView: React.FC<MasterAdminViewProps> = ({
     }
   };
 
-  const masterAdminCount = admins.filter((a) => a.role === 'master').length;
-  const restrictedAdminCount = admins.filter((a) => a.role === 'restricted').length;
+  const uniqueAdmins = useMemo(() => {
+    const map = new Map<string, AdminUser>();
+    for (const adm of admins) {
+      if (adm && adm.id && !map.has(adm.id)) {
+        map.set(adm.id, adm);
+      }
+    }
+    return Array.from(map.values());
+  }, [admins]);
+
+  const masterAdminCount = uniqueAdmins.filter((a) => a.role === 'master').length;
+  const restrictedAdminCount = uniqueAdmins.filter((a) => a.role === 'restricted').length;
   const pendingRequests = adminRequests.filter((r) => r.requestStatus === 'pending');
   const approvedRequests = adminRequests.filter((r) => r.requestStatus === 'approved');
   const rejectedRequests = adminRequests.filter((r) => r.requestStatus === 'rejected');
@@ -543,12 +553,12 @@ export const MasterAdminView: React.FC<MasterAdminViewProps> = ({
           <select
             value={activeAdmin.id}
             onChange={(e) => {
-              const selected = admins.find((a) => a.id === e.target.value);
+              const selected = uniqueAdmins.find((a) => a.id === e.target.value);
               if (selected) onSelectActiveAdmin(selected);
             }}
             className="bg-slate-800 border border-slate-700 text-white text-xs font-semibold py-2 px-3 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#4285F4]"
           >
-            {admins.map((adm) => (
+            {uniqueAdmins.map((adm) => (
               <option key={adm.id} value={adm.id}>
                 {adm.role === 'master' ? '👑 Master: ' : '🔒 Sub-Admin: '} {adm.name} ({adm.email})
               </option>
@@ -559,9 +569,10 @@ export const MasterAdminView: React.FC<MasterAdminViewProps> = ({
 
       {/* Admins Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {admins.map((admin) => {
+        {uniqueAdmins.map((admin) => {
           const isMaster = admin.role === 'master';
           const isActive = activeAdmin.id === admin.id;
+          const uniqueAssignedCardIds = Array.from(new Set(admin.assignedCardIds || []));
 
           return (
             <div
@@ -619,7 +630,7 @@ export const MasterAdminView: React.FC<MasterAdminViewProps> = ({
                     </div>
                   ) : (
                     <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto p-1 bg-slate-50 border border-slate-200 rounded-xl">
-                      {admin.assignedCardIds.map((cardId) => (
+                      {uniqueAssignedCardIds.map((cardId) => (
                         <span
                           key={cardId}
                           className="font-mono text-[10px] font-bold px-2 py-0.5 rounded-md bg-white text-slate-800 border border-slate-200 shadow-2xs"

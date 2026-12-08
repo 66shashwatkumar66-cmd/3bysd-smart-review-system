@@ -781,119 +781,223 @@ function getFriendlyReviewHttpError(status: number, extracted: string, errorCode
   return isGenericPlatformMessage ? `Unable to generate review right now (${status}). Please tap Try Again.` : normalized;
 }
 
+function isClientRetryableReviewFailure(status: number | null, errorCode?: string): boolean {
+  // Never auto-retry permanent configuration, validation, permission, or exhausted account quota errors
+  const permanentCodes = new Set([
+    'MISSING_OPTIONS',
+    'INVALID_ARGUMENT',
+    'AI_DISABLED',
+    'CARD_DISABLED',
+    'SUBSCRIPTION_INACTIVE',
+    'API_KEY_MISSING',
+    'API_KEY_INVALID',
+    'PERMISSION_DENIED',
+    'QUOTA_EXHAUSTED',
+    'METHOD_NOT_ALLOWED',
+    'INVALID_JSON',
+  ]);
+  if (errorCode && permanentCodes.has(errorCode)) {
+    return false;
+  }
+  if (status === 400 || status === 401 || status === 403 || status === 405) {
+    return false;
+  }
+  if (
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    status === 500 ||
+    status === 429 ||
+    errorCode === 'NETWORK_ERROR' ||
+    errorCode === 'TIMEOUT' ||
+    errorCode === 'EMPTY_RESPONSE' ||
+    errorCode === 'RESOURCE_EXHAUSTED' ||
+    errorCode === 'UPSTREAM_ERROR' ||
+    errorCode === 'HTTP_503' ||
+    errorCode === 'HTTP_502'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function waitWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
 export async function generateAiReview(
   payload: GenerateReviewRequest,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options?: { maxAutoRetries?: number }
 ): Promise<GenerateReviewResponse> {
-  const timeoutController = new AbortController();
-  let timedOut = false;
-  const timeoutId = setTimeout(() => {
-    timedOut = true;
-    timeoutController.abort();
-  }, 28000);
+  const maxAutoRetries = options?.maxAutoRetries ?? 1;
 
-  const onCallerAbort = () => timeoutController.abort();
-  if (signal) {
-    if (signal.aborted) {
-      clearTimeout(timeoutId);
-      throw new DOMException('Aborted', 'AbortError');
-    }
-    signal.addEventListener('abort', onCallerAbort, { once: true });
-  }
+  const executeSingleAttempt = async (): Promise<{
+    response: GenerateReviewResponse;
+    httpStatus: number | null;
+  }> => {
+    const timeoutController = new AbortController();
+    let timedOut = false;
+    const timeoutId = setTimeout(() => {
+      timedOut = true;
+      timeoutController.abort();
+    }, 26000);
 
-  try {
-    const res = await fetch('/api/generate-review', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      body: JSON.stringify(payload),
-      signal: timeoutController.signal,
-    });
-
-    const rawText = await res.text();
-
-    if (!res.ok) {
-      let parsedErrorCode: string | undefined;
-      let extracted = '';
-
-      if (rawText && rawText.trim()) {
-        try {
-          const parsed = JSON.parse(rawText);
-          if (parsed && typeof parsed === 'object') {
-            const p = parsed as Record<string, unknown>;
-            if (typeof p.errorCode === 'string') parsedErrorCode = p.errorCode;
-            extracted = extractErrorMessage(p.error ?? p.message ?? p, '');
-          } else {
-            extracted = extractErrorMessage(parsed, '');
-          }
-        } catch {
-          extracted = '';
-        }
+    const onCallerAbort = () => timeoutController.abort();
+    if (signal) {
+      if (signal.aborted) {
+        clearTimeout(timeoutId);
+        throw new DOMException('Aborted', 'AbortError');
       }
-
-      const serverError = getFriendlyReviewHttpError(res.status, extracted, parsedErrorCode);
-      return {
-        success: false,
-        message: serverError,
-        error: serverError,
-        ...(parsedErrorCode ? { errorCode: parsedErrorCode } : {}),
-      };
-    }
-
-    if (!rawText || !rawText.trim()) {
-      const emptyMsg = 'Empty response received from review generation service. Please tap Try Again.';
-      return {
-        success: false,
-        message: emptyMsg,
-        error: emptyMsg,
-        errorCode: 'EMPTY_RESPONSE',
-      };
+      signal.addEventListener('abort', onCallerAbort, { once: true });
     }
 
     try {
-      const parsed = JSON.parse(rawText);
-      return normalizeGenerateReviewResponse(parsed);
-    } catch {
-      const invalidMsg = 'Invalid response format from review generation service. Please tap Try Again.';
+      const res = await fetch('/api/generate-review', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify(payload),
+        signal: timeoutController.signal,
+      });
+
+      const rawText = await res.text();
+
+      if (!res.ok) {
+        let parsedErrorCode: string | undefined;
+        let extracted = '';
+
+        if (rawText && rawText.trim()) {
+          try {
+            const parsed = JSON.parse(rawText);
+            if (parsed && typeof parsed === 'object') {
+              const p = parsed as Record<string, unknown>;
+              if (typeof p.errorCode === 'string') parsedErrorCode = p.errorCode;
+              extracted = extractErrorMessage(p.error ?? p.message ?? p, '');
+            } else {
+              extracted = extractErrorMessage(parsed, '');
+            }
+          } catch {
+            extracted = '';
+          }
+        }
+
+        const serverError = getFriendlyReviewHttpError(res.status, extracted, parsedErrorCode);
+        return {
+          httpStatus: res.status,
+          response: {
+            success: false,
+            message: serverError,
+            error: serverError,
+            ...(parsedErrorCode ? { errorCode: parsedErrorCode } : {}),
+          },
+        };
+      }
+
+      if (!rawText || !rawText.trim()) {
+        const emptyMsg = 'Empty response received from review generation service. Please tap Try Again.';
+        return {
+          httpStatus: res.status,
+          response: {
+            success: false,
+            message: emptyMsg,
+            error: emptyMsg,
+            errorCode: 'EMPTY_RESPONSE',
+          },
+        };
+      }
+
+      try {
+        const parsed = JSON.parse(rawText);
+        return {
+          httpStatus: res.status,
+          response: normalizeGenerateReviewResponse(parsed),
+        };
+      } catch {
+        const invalidMsg = 'Invalid response format from review generation service. Please tap Try Again.';
+        return {
+          httpStatus: res.status,
+          response: {
+            success: false,
+            message: invalidMsg,
+            error: invalidMsg,
+            errorCode: 'INVALID_RESPONSE',
+          },
+        };
+      }
+    } catch (err: any) {
+      if (timedOut) {
+        const timeoutMsg = 'Review generation took too long to respond. Please check your connection and tap Try Again.';
+        return {
+          httpStatus: 504,
+          response: {
+            success: false,
+            message: timeoutMsg,
+            error: timeoutMsg,
+            errorCode: 'TIMEOUT',
+          },
+        };
+      }
+      if (err?.name === 'AbortError' || signal?.aborted) {
+        throw err;
+      }
+      const rawNet = extractErrorMessage(err, '');
+      const isGenericFetch = !rawNet || /failed to fetch|load failed|networkerror/i.test(rawNet);
+      const netMsg = isGenericFetch
+        ? 'Unable to reach the review service. Please check your internet connection and tap Try Again.'
+        : rawNet;
       return {
-        success: false,
-        message: invalidMsg,
-        error: invalidMsg,
-        errorCode: 'INVALID_RESPONSE',
+        httpStatus: null,
+        response: {
+          success: false,
+          message: netMsg,
+          error: netMsg,
+          errorCode: 'NETWORK_ERROR',
+        },
       };
+    } finally {
+      clearTimeout(timeoutId);
+      if (signal) {
+        signal.removeEventListener('abort', onCallerAbort);
+      }
     }
-  } catch (err: any) {
-    if (timedOut) {
-      const timeoutMsg = 'Review generation took too long to respond. Please check your connection and tap Try Again.';
-      return {
-        success: false,
-        message: timeoutMsg,
-        error: timeoutMsg,
-        errorCode: 'TIMEOUT',
-      };
-    }
-    if (err?.name === 'AbortError' || signal?.aborted) {
-      throw err;
-    }
-    const rawNet = extractErrorMessage(err, '');
-    const isGenericFetch = !rawNet || /failed to fetch|load failed|networkerror/i.test(rawNet);
-    const netMsg = isGenericFetch
-      ? 'Unable to reach the review service. Please check your internet connection and tap Try Again.'
-      : rawNet;
-    return {
-      success: false,
-      message: netMsg,
-      error: netMsg,
-      errorCode: 'NETWORK_ERROR',
-    };
-  } finally {
-    clearTimeout(timeoutId);
-    if (signal) {
-      signal.removeEventListener('abort', onCallerAbort);
-    }
+  };
+
+  let attempt = 0;
+  let lastResult = await executeSingleAttempt();
+
+  while (
+    !lastResult.response.success &&
+    attempt < maxAutoRetries &&
+    !signal?.aborted &&
+    isClientRetryableReviewFailure(lastResult.httpStatus, lastResult.response.errorCode)
+  ) {
+    attempt++;
+    const baseDelay = lastResult.httpStatus === 429 ? 1100 : 600;
+    const jitterDelay = Math.round(baseDelay + Math.random() * 500);
+    await waitWithAbort(jitterDelay, signal);
+    lastResult = await executeSingleAttempt();
   }
+
+  return lastResult.response;
 }
 
 // ---------------- Admin Management Layer ----------------
@@ -914,6 +1018,65 @@ const DEFAULT_MASTER_ADMIN: AdminUser = {
   updatedAt: new Date().toISOString(),
 };
 
+function dedupeAdmins(
+  entries: Array<{ docId: string; data: Partial<AdminUser> }>
+): AdminUser[] {
+  const byId = new Map<string, { isCanonical: boolean; admin: AdminUser }>();
+
+  for (const { docId, data } of entries) {
+    const resolvedId =
+      typeof data.id === 'string' && data.id.trim() ? data.id.trim() : docId;
+    const normalized: AdminUser = {
+      ...(data as Omit<AdminUser, 'id'>),
+      id: resolvedId,
+      email: typeof data.email === 'string' ? data.email.trim() : '',
+      name: typeof data.name === 'string' && data.name.trim() ? data.name.trim() : 'Admin',
+      role: data.role === 'master' ? 'master' : 'restricted',
+      assignedCardIds: Array.isArray(data.assignedCardIds)
+        ? Array.from(new Set(data.assignedCardIds.map((c) => String(c).trim()).filter(Boolean)))
+        : [],
+      permissions: {
+        canEditCards: data.permissions?.canEditCards ?? true,
+        canToggleAi: data.permissions?.canToggleAi ?? true,
+        canExportCsv: data.permissions?.canExportCsv ?? (data.role === 'master'),
+        canCreateCards: data.permissions?.canCreateCards ?? (data.role === 'master'),
+      },
+      createdAt: data.createdAt || new Date().toISOString(),
+      updatedAt: data.updatedAt || data.createdAt || new Date().toISOString(),
+    };
+
+    const isCanonical = docId === resolvedId;
+    const existing = byId.get(resolvedId);
+    if (!existing) {
+      byId.set(resolvedId, { isCanonical, admin: normalized });
+    } else {
+      const existingTime = new Date(existing.admin.updatedAt || 0).getTime();
+      const nextTime = new Date(normalized.updatedAt || 0).getTime();
+      const mergedCardIds = Array.from(
+        new Set([...(existing.admin.assignedCardIds || []), ...(normalized.assignedCardIds || [])])
+      );
+      const preferNext =
+        (isCanonical && !existing.isCanonical) ||
+        (isCanonical === existing.isCanonical && nextTime >= existingTime);
+      const winner = preferNext ? normalized : existing.admin;
+      byId.set(resolvedId, {
+        isCanonical: existing.isCanonical || isCanonical,
+        admin: {
+          ...winner,
+          assignedCardIds:
+            winner.role === 'master'
+              ? []
+              : winner.assignedCardIds.length > 0
+              ? winner.assignedCardIds
+              : mergedCardIds,
+        },
+      });
+    }
+  }
+
+  return Array.from(byId.values()).map((entry) => entry.admin);
+}
+
 export async function fetchAdmins(): Promise<AdminUser[]> {
   const fbUser = auth.currentUser;
   if (!fbUser) {
@@ -923,9 +1086,16 @@ export async function fetchAdmins(): Promise<AdminUser[]> {
   try {
     if (isCurrentAuthMaster()) {
       const snapshot = await getDocs(collection(db, ADMINS_COLLECTION));
-      const list: AdminUser[] = [];
-      snapshot.forEach((d) => list.push({ id: d.id, ...(d.data() as Omit<AdminUser, 'id'>) } as AdminUser));
-      if (!list.some((a) => a.email.toLowerCase() === MASTER_ADMIN_EMAIL)) {
+      const rawEntries: Array<{ docId: string; data: Partial<AdminUser> }> = [];
+      snapshot.forEach((d) => rawEntries.push({ docId: d.id, data: d.data() as Partial<AdminUser> }));
+      const list = dedupeAdmins(rawEntries);
+      if (
+        !list.some(
+          (a) =>
+            a.id === DEFAULT_MASTER_ADMIN.id ||
+            a.email.toLowerCase() === MASTER_ADMIN_EMAIL
+        )
+      ) {
         list.unshift(DEFAULT_MASTER_ADMIN);
       }
       if (typeof localStorage !== 'undefined') {
@@ -938,9 +1108,9 @@ export async function fetchAdmins(): Promise<AdminUser[]> {
     const email = (fbUser.email || '').trim().toLowerCase();
     if (!email) return [];
     const snap = await getDocs(query(collection(db, ADMINS_COLLECTION), where('email', '==', email)));
-    const list: AdminUser[] = [];
-    snap.forEach((d) => list.push({ id: d.id, ...(d.data() as Omit<AdminUser, 'id'>) } as AdminUser));
-    return list;
+    const rawEntries: Array<{ docId: string; data: Partial<AdminUser> }> = [];
+    snap.forEach((d) => rawEntries.push({ docId: d.id, data: d.data() as Partial<AdminUser> }));
+    return dedupeAdmins(rawEntries);
   } catch (err) {
     console.warn('[3DBYSD] fetchAdmins Firestore notice:', err);
     return isCurrentAuthMaster() ? [DEFAULT_MASTER_ADMIN] : [];
@@ -1077,8 +1247,21 @@ export async function fetchUsers(): Promise<UserProfile[]> {
   try {
     if (isCurrentAuthMaster()) {
       const snapshot = await getDocs(collection(db, USERS_COLLECTION));
-      const list: UserProfile[] = [];
-      snapshot.forEach((d) => list.push(d.data() as UserProfile));
+      const usersByUid = new Map<string, UserProfile>();
+      snapshot.forEach((d) => {
+        const raw = d.data() as Partial<UserProfile>;
+        const resolvedUid = (typeof raw.uid === 'string' && raw.uid.trim()) || d.id;
+        const normalized = { ...(raw as UserProfile), uid: resolvedUid };
+        const existing = usersByUid.get(resolvedUid);
+        if (
+          !existing ||
+          d.id === resolvedUid ||
+          new Date(normalized.lastLoginAt || 0).getTime() >= new Date(existing.lastLoginAt || 0).getTime()
+        ) {
+          usersByUid.set(resolvedUid, normalized);
+        }
+      });
+      const list = Array.from(usersByUid.values());
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(USERS_STORAGE_KEY, JSON.stringify(list));
       }

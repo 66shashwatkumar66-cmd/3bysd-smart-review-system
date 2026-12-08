@@ -1093,7 +1093,8 @@ app.post('/api/generate-review', async (req: Request, res: Response) => {
       }
     }
 
-    const result = await generateReviewWithGemini(enrichedPayload);
+    const requestId = `exp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    const result = await generateReviewWithGemini({ ...enrichedPayload, requestId });
     if (!result.success) {
       let statusCode = 502;
       if (
@@ -1104,7 +1105,7 @@ app.post('/api/generate-review', async (req: Request, res: Response) => {
         statusCode = 400;
       } else if (result.error?.includes('disabled')) {
         statusCode = 403;
-      } else if (result.errorCode === 'RESOURCE_EXHAUSTED') {
+      } else if (result.errorCode === 'RESOURCE_EXHAUSTED' || result.errorCode === 'QUOTA_EXHAUSTED') {
         statusCode = 429;
       } else if (
         result.errorCode === 'API_KEY_MISSING' ||
@@ -1120,7 +1121,20 @@ app.post('/api/generate-review', async (req: Request, res: Response) => {
 
     return res.json(result);
   } catch (error: any) {
-    console.error('Error generating review:', error?.message || error);
+    console.error(
+      '[3DBYSD AI DIAGNOSTIC]',
+      JSON.stringify({
+        timestamp: new Date().toISOString(),
+        requestId: `exp_err_${Date.now().toString(36)}`,
+        cardId: String(req.body?.cardId || 'unspecified').slice(0, 64),
+        provider: 'google-gemini',
+        model: 'unknown',
+        httpStatus: 502,
+        errorCategory: 'unhandled_route_exception',
+        durationMs: 0,
+        retryCount: 0,
+      })
+    );
     return res.status(502).json({
       success: false,
       error: 'The AI review service is temporarily unavailable. Please tap Try Again in a moment.',
