@@ -21,7 +21,7 @@ export interface GenerateReviewOutput {
   success: boolean;
   review?: string;
   reviewText?: string;
-  source?: 'gemini' | 'smart_fallback';
+  source?: 'gemini' | 'smart_fallback' | 'cache';
   message?: string;
   error?: string;
   errorCode?: string;
@@ -40,6 +40,43 @@ export interface ReviewFailureDiagnostic {
   errorCategory: string;
   durationMs: number;
   retryCount: number;
+}
+
+/** Hard cap on generated review length (Google reviews are far shorter). */
+export const MAX_REVIEW_CHARS = 1200;
+
+/**
+ * Model IDs are configuration, not code. Defaults preserve current behavior;
+ * ops can switch models without a rebuild.
+ */
+const PRIMARY_MODEL = process.env.AI_PRIMARY_MODEL || 'gemini-3.1-flash-lite';
+const SECONDARY_MODEL = process.env.AI_SECONDARY_MODEL || 'gemini-4-hydrogen';
+
+/**
+ * Normalizes model output before it reaches a customer:
+ * strips markup/scripts, decodes a few entities, collapses whitespace and caps
+ * length at a word boundary. Pure and deterministic so it can be unit-tested.
+ */
+export function finalizeReviewText(raw: unknown, maxChars = MAX_REVIEW_CHARS): string {
+  let text = String(raw ?? '')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (text.length <= maxChars) return text;
+
+  const cut = text.slice(0, Math.max(1, maxChars));
+  const lastSpace = cut.lastIndexOf(' ');
+  text = (lastSpace > maxChars * 0.6 ? cut.slice(0, lastSpace) : cut).trim();
+  return text;
 }
 
 export function extractGeminiHttpStatus(err: any): number | null {
@@ -785,7 +822,7 @@ Random variation seed: ${randomSeed}.`;
     };
   }
 
-  let lastAttemptedModel = 'gemini-3.1-flash-lite';
+  let lastAttemptedModel = PRIMARY_MODEL;
   let retryCount = 0;
 
   try {
@@ -808,7 +845,7 @@ Random variation seed: ${randomSeed}.`;
       const config: Record<string, any> = {
         systemInstruction: systemPrompt,
       };
-      if (modelName === 'gemini-4-hydrogen') {
+      if (modelName === SECONDARY_MODEL) {
         config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
       }
 
@@ -843,7 +880,7 @@ Random variation seed: ${randomSeed}.`;
       if (fastOnly) {
         const remaining = getRemainingBudgetMs();
         if (remaining < 3500) return '';
-        return await callGeminiModel('gemini-3.1-flash-lite', Math.min(7500, remaining));
+        return await callGeminiModel(PRIMARY_MODEL, Math.min(7500, remaining));
       }
 
       // Round 1: Hedged dual-model race.
@@ -904,16 +941,16 @@ Random variation seed: ${randomSeed}.`;
             hedgeStarted = true;
             totalLaunched = 2;
             cleanup();
-            callGeminiModel('gemini-4-hydrogen', 9500)
+            callGeminiModel(SECONDARY_MODEL, 9500)
               .then((text) => finishSuccess(text))
-              .catch((err) => onAttemptError('gemini-4-hydrogen', err));
+              .catch((err) => onAttemptError(SECONDARY_MODEL, err));
           };
 
           hedgeTimer = setTimeout(startHedge, 3500);
 
-          callGeminiModel('gemini-3.1-flash-lite', 7500)
+          callGeminiModel(PRIMARY_MODEL, 7500)
             .then((text) => finishSuccess(text))
-            .catch((err) => onAttemptError('gemini-3.1-flash-lite', err));
+            .catch((err) => onAttemptError(PRIMARY_MODEL, err));
         });
 
       let lastErr: any = null;
@@ -937,10 +974,10 @@ Random variation seed: ${randomSeed}.`;
         maxTimeoutMs: number;
         minBudgetRequiredMs: number;
       }> = [
-        { model: 'gemini-3.1-flash-lite', baseDelayMs: 600, jitterMs: 500, maxTimeoutMs: 7000, minBudgetRequiredMs: 5000 },
-        { model: 'gemini-4-hydrogen', baseDelayMs: 1200, jitterMs: 800, maxTimeoutMs: 8500, minBudgetRequiredMs: 5000 },
-        { model: 'gemini-3.1-flash-lite', baseDelayMs: 2000, jitterMs: 1000, maxTimeoutMs: 7000, minBudgetRequiredMs: 4500 },
-        { model: 'gemini-4-hydrogen', baseDelayMs: 2600, jitterMs: 1200, maxTimeoutMs: 7500, minBudgetRequiredMs: 5500 },
+        { model: PRIMARY_MODEL, baseDelayMs: 600, jitterMs: 500, maxTimeoutMs: 7000, minBudgetRequiredMs: 5000 },
+        { model: SECONDARY_MODEL, baseDelayMs: 1200, jitterMs: 800, maxTimeoutMs: 8500, minBudgetRequiredMs: 5000 },
+        { model: PRIMARY_MODEL, baseDelayMs: 2000, jitterMs: 1000, maxTimeoutMs: 7000, minBudgetRequiredMs: 4500 },
+        { model: SECONDARY_MODEL, baseDelayMs: 2600, jitterMs: 1200, maxTimeoutMs: 7500, minBudgetRequiredMs: 5500 },
       ];
 
       for (const step of retrySchedule) {
@@ -979,7 +1016,7 @@ Random variation seed: ${randomSeed}.`;
       return '';
     };
 
-    let candidateReview = await callWithResilience(false);
+    let candidateReview = finalizeReviewText(await callWithResilience(false));
 
     // If a fresh variation was requested and came back too similar while we still have time budget, try one quick fast-model variation
     if (candidateReview && recentDrafts.length > 0 && Date.now() - startedAt < 9000) {
@@ -988,7 +1025,7 @@ Random variation seed: ${randomSeed}.`;
         try {
           const alt = await callWithResilience(true);
           if (alt) {
-            candidateReview = alt;
+            candidateReview = finalizeReviewText(alt);
           }
         } catch {
           // Keep the valid first candidate if quick variation retry fails

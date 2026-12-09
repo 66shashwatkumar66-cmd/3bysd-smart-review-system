@@ -21,9 +21,9 @@ production behavior that could not be executed.
 
 | Status | Count |
 |---|---:|
-| RESOLVED | 30 |
-| PARTIALLY_RESOLVED | 53 |
-| OPEN | 54 |
+| RESOLVED | 36 |
+| PARTIALLY_RESOLVED | 51 |
+| OPEN | 50 |
 | BLOCKED | 4 |
 | NOT_APPLICABLE | 2 |
 | UNVERIFIED | 1 |
@@ -67,7 +67,7 @@ production behavior that could not be executed.
 | DATA-01 | High | RESOLVED | Stored `card.reviewTone` now matches rules exactly (`enthusiastic|friendly|professional|concise`). `ReviewTone` is a separate AI-generation domain, not the stored field. `types.ts:27`; `firestore.rules:94` |
 | DATA-02 | Medium | PARTIALLY_RESOLVED | Rules accept a superset (7 placements) vs UI types (5); now enforced by `tests/unit/domainEnums.test.ts` so the legacy extras cannot silently grow. `firestore.rules:215`; `src/domain/enums.ts` |
 | DATA-03 | Medium | RESOLVED | Revocation fields are now allowed and validated in the user rules contract; parsed by the enum contract test. `firestore.rules:181–202`; `tests/unit/domainEnums.test.ts` (deploy still BLOCKED) |
-| DATA-04 | Medium | PARTIALLY_RESOLVED | `server/http/publicRouter.ts` uses `src/types`; `server.ts` still declares its own `CardRecord`. `server.ts:232` |
+| DATA-04 | Medium | RESOLVED | `server.ts` now aliases the canonical types from `src/types.ts` instead of redeclaring them. `server.ts` type aliases |
 | DATA-05 | Medium | OPEN | `subscriptionStatus` is still stored and recomputed; no single writer/derived-field policy. `src/utils/subscription.ts` |
 | DATA-06 | High | PARTIALLY_RESOLVED | Rules updated to accept the server `eventId`; recorder writes the matching shape on the Admin path. Legacy client fallback shape still needs verification. `firestore.rules:136–166`; `scanRecorder.ts` |
 | DATA-07 | High | OPEN | JSON fallback still does synchronous read-modify-write with no lock. `server.ts:511–525` |
@@ -92,7 +92,7 @@ production behavior that could not be executed.
 
 | ID | Sev | Status | Evidence / note |
 |---|---|---|---|
-| UX-01 | Medium | OPEN | No `role="dialog"`/`aria-modal`/focus trap found in modal components. |
+| UX-01 | Medium | PARTIALLY_RESOLVED | Reusable `useDialogA11y` hook gives Escape close, focus trap, focus restore and `role="dialog"`/`aria-modal`/`aria-labelledby` to 5 modals (`AssignCardModal`, `BatchGeneratorModal`, `GoogleAuthModal`, `FirebaseDiagnosticsModal`, `MobileSimulatorModal`) with tests. Inline modals in `CardsTable`, `MasterAdminView`, `UsersManagementView`, `AdvertisementManagementView` still lack it. |
 | UX-02 | Medium | OPEN | Div-based tables still lack table semantics. |
 | UX-03 | Low | RESOLVED | Root `ErrorBoundary` wraps the app. `src/main.tsx` |
 | UX-04 | Low | PARTIALLY_RESOLVED | Success/info toasts auto-dismiss; error toasts intentionally persist. `App.tsx:145–152` |
@@ -123,7 +123,7 @@ production behavior that could not be executed.
 | ID | Sev | Status | Evidence / note |
 |---|---|---|---|
 | DEBT-01 | High | RESOLVED | Duplicate AI implementation removed; one shared service. |
-| DEBT-02 | Medium | PARTIALLY_RESOLVED | New modules import canonical types; `server.ts` still duplicates `CardRecord`. |
+| DEBT-02 | Medium | RESOLVED | Server, public router and admin types now share `src/types.ts`; duplicates removed. `server.ts` type aliases |
 | DEBT-03 | High | OPEN | Dual persistence remains. |
 | DEBT-04 | High | PARTIALLY_RESOLVED | Public/AI schemas centralized; enum sources still drift (DATA-01/02). |
 | DEBT-05 | Medium | PARTIALLY_RESOLVED | Master email still appears in client/utils/rules-adjacent code; not fully centralized. |
@@ -155,11 +155,11 @@ production behavior that could not be executed.
 | AI-01 | High | RESOLVED | Smart fallback is wired behind `AI_SMART_FALLBACK_ENABLED` with eligible error codes. `aiReviewService.ts:162–192` |
 | AI-02 | High | RESOLVED | Vercel adapter now looks up the card and enforces entitlement before generating. `api/generate-review.ts` |
 | AI-03 | High | RESOLVED | Prompt/retry logic no longer duplicated. |
-| AI-04 | Medium | OPEN | Model IDs still hardcoded. `reviewGenerator.ts` |
+| AI-04 | Medium | RESOLVED | Model IDs are env-configurable (`AI_PRIMARY_MODEL`, `AI_SECONDARY_MODEL`) with current defaults. `reviewGenerator.ts` |
 | AI-05 | Medium | PARTIALLY_RESOLVED | Length caps/sanitization; no full prompt-injection defense. |
-| AI-06 | Medium | PARTIALLY_RESOLVED | Input caps and schema limits exist; no explicit output moderation/max-length enforcement on every return path. |
+| AI-06 | Medium | PARTIALLY_RESOLVED | Output is now stripped of markup, whitespace-collapsed and capped at 1,200 chars (`finalizeReviewText`); no moderation pipeline. `reviewGenerator.ts` |
 | AI-07 | High | RESOLVED | Per-card/global hourly quotas + `AiUsageEvent` sink. `aiReviewService.ts:140–214` |
-| AI-08 | Medium | OPEN | No response cache. |
+| AI-08 | Medium | RESOLVED | In-process TTL/LRU response cache keyed by SHA-256 of normalized input; cache hits skip provider and quota. `createMemoryReviewCache` in `aiReviewService.ts` |
 | AI-09 | High | RESOLVED | `aiReviewEnabled` enforced in the shared entitlement, including Vercel. |
 | AI-10 | Medium | PARTIALLY_RESOLVED | zod enums centralize request validation; prompt directives still repeat tone/language mappings. |
 
@@ -182,13 +182,13 @@ production behavior that could not be executed.
 
 | ID | Sev | Status | Evidence / note |
 |---|---|---|---|
-| TEST-01 | High | RESOLVED | Vitest runner + CI test step; 98 tests passing. |
+| TEST-01 | High | RESOLVED | Vitest runner + CI test step; 16 files / 123 tests passing. |
 | TEST-02 | High | BLOCKED | Rules tests need the Firestore emulator (Java/Firebase CLI absent). |
 | TEST-03 | High | OPEN | Destructive scripts still present without a production guard. `scripts/*` |
 | TEST-04 | Medium | OPEN | Stale removed endpoints still referenced in diagnostics. |
 | TEST-05 | Medium | PARTIALLY_RESOLVED | New AI/unit tests are deterministic; old script-based AI tests remain non-deterministic. |
 | TEST-06 | Medium | PARTIALLY_RESOLVED | Test-local fixtures exist; no shared factory library across suites. |
-| TEST-07 | Medium | PARTIALLY_RESOLVED | `test:coverage` script exists; `@vitest/coverage-v8` not installed. |
+| TEST-07 | Medium | RESOLVED | `@vitest/coverage-v8` installed; `npm run test:coverage` works and reports 36.5% statements / 37.0% lines (measured 2026-12-09). |
 | TEST-08 | Medium | RESOLVED | CI enforces typecheck; local scripts exist. |
 
 ## 26.10 Scalability/reliability (12)
@@ -199,7 +199,7 @@ production behavior that could not be executed.
 | SCALE-02 | High | PARTIALLY_RESOLVED | Public route is O(1) by ID; admin reads remain O(n). |
 | SCALE-03 | High | OPEN | No data-layer pagination. |
 | SCALE-04 | Medium | OPEN | Sequential enumerable card IDs remain. |
-| SCALE-05 | High | PARTIALLY_RESOLVED | Server records all outcomes and dedupes; legacy denial logging remains best-effort. `scanRecorder.ts` |
+| SCALE-05 | High | PARTIALLY_RESOLVED | Server records all outcomes and dedupes; concurrency/idempotency covered by `tests/unit/scanRecorder.test.ts`. Legacy client denial logging remains best-effort. `scanRecorder.ts` |
 | SCALE-06 | Medium | OPEN | No write retry/backoff. |
 | SCALE-07 | Medium | OPEN | No queue for metrics/logs. |
 | SCALE-08 | Medium | OPEN | Single-region assumption unchanged. |
@@ -213,7 +213,7 @@ production behavior that could not be executed.
 | ID | Sev | Status | Evidence / note |
 |---|---|---|---|
 | COST-01 | High | RESOLVED | Per-card/global quotas + rate limits bound anonymous AI use. |
-| COST-02 | Medium | OPEN | No AI cache. |
+| COST-02 | Medium | RESOLVED | AI response cache added (TTL + bounded LRU); repeated requests avoid provider cost. |
 | COST-03 | High | PARTIALLY_RESOLVED | Public path uses single-document reads; admin full reads remain. |
 | COST-04 | Medium | PARTIALLY_RESOLVED | Logo extraction planned; not applied. |
 | COST-05 | Medium | OPEN | Dual writes remain. |
@@ -242,9 +242,9 @@ production behavior that could not be executed.
 
 | Status | Count |
 |---|---:|
-| RESOLVED | 30 |
-| PARTIALLY_RESOLVED | 53 |
-| OPEN | 54 |
+| RESOLVED | 36 |
+| PARTIALLY_RESOLVED | 51 |
+| OPEN | 50 |
 | BLOCKED | 4 |
 | NOT_APPLICABLE | 2 |
 | UNVERIFIED | 1 |

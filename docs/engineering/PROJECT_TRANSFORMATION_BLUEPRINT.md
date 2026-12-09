@@ -117,6 +117,12 @@ Obs: request IDs, structured redacted logs, metrics, health/readiness, runbooks
 - `server/security/permissions.ts` is the single role → permission matrix
   (`master`, `restricted`, `member`) with ownership helpers. Route handlers ask
   for a permission, never for a client-supplied role.
+- `requirePermission(permission)` verifies the token, resolves the effective role
+  from the stored profile, degrades revoked/unreadable profiles to `member`, and
+  only then applies the matrix.
+- All admin routes declare a permission (`system:metrics`, `cards:*`,
+  `admins:manage`, `users:manage`, `ads:manage`). `GET /api/cards` is
+  role-scoped: master sees all, restricted sees owned cards only.
 - Admin routes must verify the token server-side and then check permission +
   ownership. Client-side role state is presentation only.
 
@@ -168,7 +174,7 @@ Obs: request IDs, structured redacted logs, metrics, health/readiness, runbooks
 
 | Entity | Canonical source | Notes |
 |---|---|---|
-| Card | `src/types.ts` `CardRecord` | Server imports it; remove duplicate interfaces over time |
+| Card | `src/types.ts` `CardRecord` | Canonical; server aliases it (DATA-04 resolved) |
 | User/Admin | `src/types.ts` `UserProfile` | Revocation fields must be part of the rules contract |
 | Scan log | `server/services/scanRecorder.ts` shape | `{id, eventId, cardId, businessName, category, assignedToEmail, assignedToUid, source, outcome, subscriptionStatus, route, userAgent, scannedAt}` |
 | Ad | `src/types.ts` `Advertisement` | Placement enum drift must be reconciled |
@@ -240,8 +246,12 @@ their old shapes during the compatibility window.
   the target). Never fails a customer request.
 - Resilience: deterministic smart fallback available behind
   `AI_SMART_FALLBACK_ENABLED`, limited to transient/eligible error codes.
-- Output: enforce max length and safe text; no raw HTML. Prompt-injection
-  isolation and moderation remain open items.
+- Models: `AI_PRIMARY_MODEL` / `AI_SECONDARY_MODEL` (current defaults preserved).
+- Cache: in-process TTL/LRU keyed by SHA-256 of normalized input; cache hits skip
+  provider and quota. `AI_RESPONSE_CACHE_DISABLED=true` disables it; production
+  multi-instance should supply a shared cache.
+- Output: markup stripped, whitespace collapsed and capped at 1,200 chars; no
+  raw HTML. Prompt-injection isolation and moderation remain open items.
 - Cost: no paid monitoring/AI spend without approval.
 
 ---
@@ -268,13 +278,19 @@ their old shapes during the compatibility window.
 | Server modules/services | Vitest | Implemented |
 | API contracts (Supertest) | Vitest + Supertest | Implemented |
 | React components (RTL + jsdom) | Vitest + RTL | Implemented |
+| Dialog a11y (focus/Escape) | Vitest + RTL + jsdom | Implemented |
 | Firestore rules | Emulator | **BLOCKED** (no Java/Firebase CLI) |
 | Browser E2E | Playwright | Not installed/verified |
-| Load/scalability | k6/autocannon (local) | Pending |
-| Coverage | `@vitest/coverage-v8` | Package missing; script present |
+| Load/scalability | k6/autocannon (local) | Pending; micro-bench script implemented |
+| Coverage | `@vitest/coverage-v8` | Implemented (36.5% statements baseline) |
 
 CI (`.github/workflows/ci.yml`) runs install → typecheck → tests → build.
 Deployment and rules/index deploys are intentionally not automated yet.
+
+Local micro-benchmarks (`npm run bench`) cover URL parsing, card-id validation,
+safe URL checks, review entitlement, permission lookups, role resolution, zod
+input parsing and output normalization. They are CPU sanity checks, not load
+tests.
 
 ---
 

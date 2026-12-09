@@ -30,6 +30,19 @@ import { createScanRecorder } from './server/services/scanRecorder';
 import { createPublicRouter } from './server/http/publicRouter';
 import { createTokenVerifier } from './server/auth/tokenVerifier';
 import { evaluateReviewEntitlement } from './server/services/reviewEntitlement';
+import {
+  can,
+  isRole,
+  ownsCard,
+  resolveRole,
+  type Permission,
+  type Role,
+} from './server/security/permissions';
+import type {
+  CardRecord as SharedCardRecord,
+  AdminUser as SharedAdminUser,
+  UserProfile as SharedUserProfile,
+} from './src/types';
 import { FieldValue } from 'firebase-admin/firestore';
 
 dotenv.config();
@@ -232,64 +245,13 @@ const aiRateLimit = rateLimit({ windowMs: 10 * 60_000, max: 30, keyPrefix: 'ai' 
 
 app.use('/api', apiRateLimit);
 
-export interface CardRecord {
-  id: string;
-  status: 'available' | 'assigned' | 'disabled';
-  businessName: string;
-  category: string;
-  googleReviewUrl: string;
-  notes: string;
-  aiReviewEnabled?: boolean;
-  customKeywords?: string[];
-  reviewTone?: 'enthusiastic' | 'friendly' | 'professional' | 'concise';
-  promptStarter?: string;
-  customHeadline?: string;
-  logoUrl?: string;
-  businessDescription?: string;
-  whatsapp?: string;
-  instagram?: string;
-  subscriptionStartDate?: string;
-  subscriptionEndDate?: string;
-  subscriptionStatus?: 'unconfigured' | 'upcoming' | 'active' | 'expired';
-  scansCount: number;
-  lastScannedAt?: string;
-  assignedToEmail?: string;
-  assignedToUid?: string;
-  assignedToName?: string;
-  createdAt: string;
-  updatedAt: string;
-}
+// Canonical entity types live in src/types.ts so the server, public client and
+// admin UI cannot drift apart (DATA-04 / DEBT-02).
+export type CardRecord = SharedCardRecord;
 
-export interface AdminUser {
-  id: string;
-  email: string;
-  name: string;
-  role: 'master' | 'restricted';
-  assignedCardIds: string[];
-  permissions: {
-    canEditCards: boolean;
-    canToggleAi: boolean;
-    canExportCsv: boolean;
-    canCreateCards: boolean;
-  };
-  createdAt: string;
-  updatedAt: string;
-}
+export type AdminUser = SharedAdminUser;
 
-export interface UserProfile {
-  uid: string;
-  email: string;
-  displayName: string;
-  photoURL?: string;
-  provider: string;
-  role: 'master' | 'restricted' | 'member';
-  emailVerified: boolean;
-  lastLoginAt: string;
-  createdAt: string;
-  loginCount: number;
-  device?: string;
-  assignedCardIds?: string[];
-}
+export type UserProfile = SharedUserProfile;
 
 interface VerifiedAuthUser {
   uid: string;
@@ -300,6 +262,7 @@ interface VerifiedAuthUser {
 
 interface AuthenticatedRequest extends Request {
   authUser?: VerifiedAuthUser;
+  role?: Role;
 }
 
 /**
@@ -340,23 +303,84 @@ async function requireAuth(req: AuthenticatedRequest, res: Response, next: NextF
   next();
 }
 
-async function requireMasterAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction) {
-  const verified = await verifyFirebaseIdToken(req);
-  if (!verified) {
-    return res.status(401).json({
-      success: false,
-      message: 'Authentication required. Please sign in with your verified Google account.',
-    });
+/**
+ * Reads the stored user profile used for role resolution. The Admin SDK is
+ * preferred; the legacy client SDK is a read-only fallback. Failures return
+ * null, which the caller treats as least privilege.
+ */
+async function fetchStoredUserProfile(uid: string): Promise<Partial<UserProfile> | null> {
+  if (!uid) return null;
+
+  const admin = await getAdminFirestore();
+  if (admin) {
+    try {
+      const snap = await admin.collection('users').doc(uid).get();
+      if (snap.exists) return snap.data() as Partial<UserProfile>;
+    } catch (err) {
+      logger.warn('admin_user_profile_read_failed', { error: err });
+    }
   }
-  if (!verified.isMaster) {
-    return res.status(403).json({
-      success: false,
-      message: 'Forbidden: Master Admin access is required for this operation.',
-    });
+
+  if (serverDb) {
+    try {
+      const snap = await getDoc(doc(serverDb, 'users', uid));
+      if (snap.exists()) return snap.data() as Partial<UserProfile>;
+    } catch (err) {
+      logger.warn('client_user_profile_read_failed', { error: err });
+    }
   }
-  req.authUser = verified;
-  next();
+
+  return null;
 }
+
+/**
+ * Resolves the effective role from the verified identity plus the stored
+ * profile. Revoked accounts and unreadable profiles degrade to `member`
+ * (least privilege) instead of falling back to elevated access.
+ */
+async function resolveEffectiveRole(authUser: VerifiedAuthUser): Promise<Role> {
+  if (authUser.isMaster) return 'master';
+
+  const profile = await fetchStoredUserProfile(authUser.uid);
+  if (!profile || profile.accessRevoked) return 'member';
+
+  return resolveRole({
+    email: authUser.email,
+    emailVerified: authUser.emailVerified,
+    storedRole: isRole(profile.role) ? profile.role : null,
+    masterEmail: MASTER_ADMIN_EMAIL,
+  });
+}
+
+/**
+ * Central authorization gate. Every privileged route declares the permission
+ * it needs instead of re-implementing role checks inline.
+ */
+function requirePermission(permission: Permission) {
+  return async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    const verified = await verifyFirebaseIdToken(req);
+    if (!verified) {
+      return res.status(401).json({
+        success: false,
+        message: 'Authentication required. Please sign in with your verified Google account.',
+      });
+    }
+
+    const role = await resolveEffectiveRole(verified);
+    if (!can(role, permission)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: you do not have permission to perform this operation.',
+      });
+    }
+
+    req.authUser = verified;
+    req.role = role;
+    next();
+  };
+}
+
+/** Master-only gate retained for operations with no lesser-privilege variant. */
 
 /**
  * Strips private owner/internal admin fields before returning a card to public endpoints.
@@ -673,16 +697,21 @@ app.get('/api/health', (_req: Request, res: Response) => {
 });
 
 // Master-only operational metrics. Public health stays intentionally small.
-app.get('/api/metrics', requireMasterAdmin, (_req: AuthenticatedRequest, res: Response) => {
+app.get('/api/metrics', requirePermission('system:metrics'), (_req: AuthenticatedRequest, res: Response) => {
   res.json({ success: true, metrics: snapshotMetrics() });
 });
 
 // ================= Cards REST API =================
 
-// Master Admin only: Get all cached cards
-app.get('/api/cards', requireMasterAdmin, (_req: AuthenticatedRequest, res: Response) => {
+// Master Admin: all cards. Restricted admins: only their assigned cards.
+// Members hold no card permission and are rejected by the middleware.
+app.get('/api/cards', requirePermission('cards:read_own'), (req: AuthenticatedRequest, res: Response) => {
   const cards = readCards();
-  res.json({ success: true, cards });
+  if (can(req.role || 'member', 'cards:read_all')) {
+    return res.json({ success: true, cards });
+  }
+  const mine = cards.filter((card) => ownsCard(req.authUser || {}, card));
+  res.json({ success: true, cards: mine });
 });
 
 // Public endpoint: Get single card by ID from LIVE Cloud Firestore (sanitized, no admin PII)
@@ -729,7 +758,7 @@ app.get('/api/cards/:id', async (req: Request, res: Response) => {
 });
 
 // Master Admin only: Create batch cards
-app.post('/api/cards/batch', requireMasterAdmin, (req: AuthenticatedRequest, res: Response) => {
+app.post('/api/cards/batch', requirePermission('cards:create'), (req: AuthenticatedRequest, res: Response) => {
   try {
     const { count = 1, startNumber = 1, paddingDigits = 4, prefix = '' } = req.body;
     const cards = readCards();
@@ -1090,7 +1119,7 @@ app.delete('/api/upload-logo', requireAuth, (req: AuthenticatedRequest, res: Res
 });
 
 // Master Admin only: Bulk update card statuses
-app.put('/api/cards/bulk-status', requireMasterAdmin, (req: AuthenticatedRequest, res: Response) => {
+app.put('/api/cards/bulk-status', requirePermission('cards:write_all'), (req: AuthenticatedRequest, res: Response) => {
   try {
     const { ids, status } = req.body;
     if (!Array.isArray(ids) || !ids.length || !['available', 'assigned', 'disabled'].includes(status)) {
@@ -1117,7 +1146,7 @@ app.put('/api/cards/bulk-status', requireMasterAdmin, (req: AuthenticatedRequest
 });
 
 // Master Admin only: Delete card
-app.delete('/api/cards/:id', requireMasterAdmin, (req: AuthenticatedRequest, res: Response) => {
+app.delete('/api/cards/:id', requirePermission('cards:delete'), (req: AuthenticatedRequest, res: Response) => {
   try {
     const { id } = req.params;
     const cards = readCards();
@@ -1136,11 +1165,11 @@ app.delete('/api/cards/:id', requireMasterAdmin, (req: AuthenticatedRequest, res
 
 // ================= Admin Management REST API (Master Admin Only) =================
 
-app.get('/api/admins', requireMasterAdmin, (_req: AuthenticatedRequest, res: Response) => {
+app.get('/api/admins', requirePermission('admins:manage'), (_req: AuthenticatedRequest, res: Response) => {
   res.json({ success: true, admins: readAdmins() });
 });
 
-app.post('/api/admins', requireMasterAdmin, (req: AuthenticatedRequest, res: Response) => {
+app.post('/api/admins', requirePermission('admins:manage'), (req: AuthenticatedRequest, res: Response) => {
   try {
     const { email, name, role = 'restricted', assignedCardIds = [], permissions } = req.body;
     if (!email || !name) {
@@ -1178,7 +1207,7 @@ app.post('/api/admins', requireMasterAdmin, (req: AuthenticatedRequest, res: Res
   }
 });
 
-app.put('/api/admins/:id', requireMasterAdmin, (req: AuthenticatedRequest, res: Response) => {
+app.put('/api/admins/:id', requirePermission('admins:manage'), (req: AuthenticatedRequest, res: Response) => {
   try {
     const { id } = req.params;
     const { name, role, assignedCardIds, permissions } = req.body;
@@ -1205,7 +1234,7 @@ app.put('/api/admins/:id', requireMasterAdmin, (req: AuthenticatedRequest, res: 
   }
 });
 
-app.delete('/api/admins/:id', requireMasterAdmin, (req: AuthenticatedRequest, res: Response) => {
+app.delete('/api/admins/:id', requirePermission('admins:manage'), (req: AuthenticatedRequest, res: Response) => {
   try {
     const { id } = req.params;
     const admins = readAdmins();
@@ -1226,7 +1255,7 @@ app.delete('/api/admins/:id', requireMasterAdmin, (req: AuthenticatedRequest, re
 
 // ================= User Profiles REST API (Master Admin Only) =================
 
-app.get('/api/users', requireMasterAdmin, (_req: AuthenticatedRequest, res: Response) => {
+app.get('/api/users', requirePermission('users:manage'), (_req: AuthenticatedRequest, res: Response) => {
   res.json({ success: true, users: readUsers() });
 });
 
@@ -1292,7 +1321,7 @@ app.post('/api/users', requireAuth, (req: AuthenticatedRequest, res: Response) =
   }
 });
 
-app.delete('/api/users/:uid', requireMasterAdmin, (req: AuthenticatedRequest, res: Response) => {
+app.delete('/api/users/:uid', requirePermission('users:manage'), (req: AuthenticatedRequest, res: Response) => {
   try {
     const { uid } = req.params;
     const users = readUsers();
@@ -1491,7 +1520,7 @@ app.get('/api/ads', async (req: Request, res: Response) => {
   }
 });
 
-app.post('/api/ads', requireMasterAdmin, (req: AuthenticatedRequest, res: Response) => {
+app.post('/api/ads', requirePermission('ads:manage'), (req: AuthenticatedRequest, res: Response) => {
   try {
     const {
       id,
@@ -1554,7 +1583,7 @@ app.post('/api/ads', requireMasterAdmin, (req: AuthenticatedRequest, res: Respon
   }
 });
 
-app.delete('/api/ads/:id', requireMasterAdmin, (req: AuthenticatedRequest, res: Response) => {
+app.delete('/api/ads/:id', requirePermission('ads:manage'), (req: AuthenticatedRequest, res: Response) => {
   try {
     const { id } = req.params;
     const ads = readAds();

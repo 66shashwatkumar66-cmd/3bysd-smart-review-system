@@ -2,6 +2,7 @@ import React, { useState, useId } from 'react';
 import { X, Sparkles, AlertCircle, ArrowRight } from 'lucide-react';
 import { CardRecord } from '../types';
 import { getPublicBaseUrl } from '../utils/url';
+import { useDialogA11y } from '../hooks/useDialogA11y';
 
 interface BatchGeneratorModalProps {
   isOpen: boolean;
@@ -25,6 +26,9 @@ export const BatchGeneratorModal: React.FC<BatchGeneratorModalProps> = ({
   const startNumId = useId();
   const paddingId = useId();
   const prefixId = useId();
+  const dialogTitleId = useId();
+
+  const dialogRef = useDialogA11y(isOpen, onClose);
 
   // Find highest numeric ID among existing cards to suggest the next start number
   const highestExisting = existingCards.reduce((max, card) => {
@@ -75,7 +79,14 @@ export const BatchGeneratorModal: React.FC<BatchGeneratorModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-      <div className="relative w-full max-w-lg bg-white rounded-2xl shadow-xl border border-slate-200 overflow-hidden">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={dialogTitleId}
+        tabIndex={-1}
+        className="relative w-full max-w-lg bg-white rounded-2xl shadow-xl border border-slate-200 overflow-hidden"
+      >
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100">
           <div className="flex items-center gap-2">
@@ -83,12 +94,13 @@ export const BatchGeneratorModal: React.FC<BatchGeneratorModalProps> = ({
               <Sparkles className="w-4 h-4" />
             </div>
             <div>
-              <h2 className="text-sm font-bold text-slate-900">Generate Batch Dynamic QRs</h2>
+              <h2 id={dialogTitleId} className="text-sm font-bold text-slate-900">Generate Batch Dynamic QRs</h2>
               <p className="text-[11px] text-slate-500">Manufacture & print first, assign businesses anytime</p>
             </div>
           </div>
           <button
             onClick={onClose}
+            aria-label="Close dialog"
             className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors"
           >
             <X className="w-4 h-4" />

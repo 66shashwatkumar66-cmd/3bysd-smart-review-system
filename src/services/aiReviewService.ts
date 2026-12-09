@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { createHash } from 'crypto';
 import {
   generateReviewWithGemini,
   generateSmartFallbackReview,
@@ -39,7 +40,7 @@ export type UnifiedReviewInput = z.infer<typeof reviewServiceInputSchema>;
 export interface AiUsageEvent {
   requestId: string;
   cardId: string;
-  provider: 'google-gemini' | 'fallback';
+  provider: 'google-gemini' | 'fallback' | 'cache';
   status: 'success' | 'failure';
   errorCode?: string;
   durationMs: number;
@@ -58,6 +59,76 @@ export interface AiQuotaStore {
     max: number
   ): Promise<{ allowed: boolean; remaining: number; retryAfterSeconds: number }>;
 }
+
+export interface AiReviewCache {
+  get(key: string): string | null;
+  set(key: string, value: string): void;
+}
+
+/**
+ * Small in-process response cache.
+ *
+ * It absorbs duplicate taps and repeated demo generations without adding
+ * infrastructure cost. Keys are SHA-256 hashes, so raw customer notes are never
+ * used as map keys. Multi-instance deployments should replace it with a shared
+ * cache implementing the same contract.
+ */
+export function createMemoryReviewCache(options: {
+  ttlMs?: number;
+  maxEntries?: number;
+  now?: () => number;
+} = {}): AiReviewCache {
+  const ttlMs = Math.max(1_000, options.ttlMs ?? 10 * 60_000);
+  const maxEntries = Math.max(1, options.maxEntries ?? 200);
+  const now = options.now || Date.now;
+  const entries = new Map<string, { value: string; expiresAt: number }>();
+
+  return {
+    get(key) {
+      const entry = entries.get(key);
+      if (!entry) return null;
+      if (entry.expiresAt <= now()) {
+        entries.delete(key);
+        return null;
+      }
+      // Refresh LRU ordering.
+      entries.delete(key);
+      entries.set(key, entry);
+      return entry.value;
+    },
+    set(key, value) {
+      if (!value) return;
+      if (entries.size >= maxEntries) {
+        const oldest = entries.keys().next().value;
+        if (oldest) entries.delete(oldest);
+      }
+      entries.set(key, { value, expiresAt: now() + ttlMs });
+    },
+  };
+}
+
+function reviewCacheKey(input: UnifiedReviewInput): string {
+  const payload = JSON.stringify({
+    cardId: input.cardId || '',
+    businessName: input.businessName || '',
+    category: input.category || '',
+    businessDescription: input.businessDescription || '',
+    rating: input.rating,
+    tags: input.tags || [],
+    keywords: input.keywords || [],
+    notes: input.notes || '',
+    language: input.language,
+    tone: input.tone,
+    recentDrafts: input.recentDrafts || [],
+  });
+  return createHash('sha256').update(payload).digest('hex');
+}
+
+const defaultReviewCache = createMemoryReviewCache();
+
+// Never share cached reviews between tests, and allow ops to disable it.
+const CACHE_ENABLED_BY_DEFAULT =
+  process.env.NODE_ENV !== 'test' && process.env.AI_RESPONSE_CACHE_DISABLED !== 'true';
 
 export interface AiQuotaLimits {
   perCardPerHour: number;
@@ -117,10 +188,13 @@ export async function generateReviewUnified(
     usageSink?: AiUsageSink;
     limits?: Partial<AiQuotaLimits>;
     allowFallback?: boolean;
+    cache?: AiReviewCache | null;
+    allowCache?: boolean;
     now?: () => number;
   } = {}
 ): Promise<GenerateReviewOutput> {
-  const startedAt = (options.now || Date.now)();
+  const now = options.now || Date.now;
+  const startedAt = now();
   const parsed = reviewServiceInputSchema.safeParse(rawInput);
 
   if (!parsed.success) {
@@ -135,6 +209,38 @@ export async function generateReviewUnified(
   if (!input.language || !input.tone) {
     const message = 'Select your preferred language and tone to generate your review.';
     return { success: false, error: message, message, errorCode: 'MISSING_OPTIONS' };
+  }
+
+  // Cache hits are free: they consume no provider call and no quota.
+  const cache = options.cache === null ? null : options.cache || defaultReviewCache;
+  const cacheEnabled = options.allowCache ?? CACHE_ENABLED_BY_DEFAULT;
+  const cacheKey = cache && cacheEnabled ? reviewCacheKey(input) : '';
+  if (cache && cacheEnabled) {
+    const cached = cache.get(cacheKey);
+    if (cached && cached.trim()) {
+      if (options.usageSink) {
+        try {
+          await options.usageSink.record({
+            requestId: input.requestId || 'cache',
+            cardId: input.cardId || 'unspecified',
+            provider: 'cache',
+            status: 'success',
+            durationMs: now() - startedAt,
+            inputChars: 0,
+            outputChars: cached.length,
+          });
+        } catch {
+          // Usage accounting must never fail a customer request.
+        }
+      }
+      return {
+        success: true,
+        review: cached,
+        reviewText: cached,
+        source: 'cache',
+        requestId: input.requestId,
+      };
+    }
   }
 
   const limits = { ...DEFAULT_QUOTA_LIMITS, ...(options.limits || {}) };
@@ -197,13 +303,18 @@ export async function generateReviewUnified(
     provider,
     status: result.success ? 'success' : 'failure',
     errorCode: result.errorCode,
-    durationMs: (options.now || Date.now)() - startedAt,
+    durationMs: now() - startedAt,
     inputChars:
       String(input.notes || '').length +
       String(input.businessDescription || '').length +
       safeCount(input.tags || input.keywords, 25) * 20,
     outputChars: String(result.review || result.reviewText || '').length,
   };
+
+  if (result.success && cache && cacheEnabled) {
+    const text = result.review || result.reviewText;
+    if (text) cache.set(cacheKey, text);
+  }
 
   if (options.usageSink) {
     try {

@@ -4,6 +4,7 @@ import { CardRecord, AdminUser, UserProfile } from '../types';
 import { getCardScanUrl } from '../utils/url';
 import { validateWhatsAppInput, validateInstagramInput } from '../utils/socialLinks';
 import { isSafeHttpUrl } from '../utils/safeUrl';
+import { useDialogA11y } from '../hooks/useDialogA11y';
 import {
   getSubscriptionStatus,
   validateSubscriptionDates,
@@ -40,6 +41,9 @@ export const AssignCardModal: React.FC<AssignCardModalProps> = ({
   const instagramId = useId();
   const startDateId = useId();
   const endDateId = useId();
+  const dialogTitleId = useId();
+
+  const dialogRef = useDialogA11y(Boolean(isOpen && card), onClose);
 
   const [businessName, setBusinessName] = useState('');
   const [category, setCategory] = useState('');
@@ -176,7 +180,14 @@ export const AssignCardModal: React.FC<AssignCardModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-      <div className="relative w-full max-w-lg bg-white rounded-2xl shadow-xl border border-slate-200 overflow-hidden">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={dialogTitleId}
+        tabIndex={-1}
+        className="relative w-full max-w-lg bg-white rounded-2xl shadow-xl border border-slate-200 overflow-hidden"
+      >
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100">
           <div className="flex items-center gap-2.5">
@@ -184,7 +195,7 @@ export const AssignCardModal: React.FC<AssignCardModalProps> = ({
               #{card.id}
             </div>
             <div>
-              <h2 className="text-sm font-bold text-slate-900">
+              <h2 id={dialogTitleId} className="text-sm font-bold text-slate-900">
                 {!isMaster || card.businessName ? `Edit Card #${card.id}` : `Assign Card #${card.id}`}
               </h2>
               <p className="text-[11px] text-slate-500">
@@ -194,6 +205,7 @@ export const AssignCardModal: React.FC<AssignCardModalProps> = ({
           </div>
           <button
             onClick={onClose}
+            aria-label="Close dialog"
             className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors"
           >
             <X className="w-4 h-4" />

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 import {
   X,
   CheckCircle,
@@ -12,6 +12,7 @@ import { saveUser, authorizeUserAsAdmin, checkSessionAuthorization, formatApiErr
 import { UserProfile } from '../types';
 import { logAuthFailure } from '../utils/firebaseDiagnostics';
 import { FirebaseDiagnosticsModal } from './FirebaseDiagnosticsModal';
+import { useDialogA11y } from '../hooks/useDialogA11y';
 
 interface GoogleAuthModalProps {
   isOpen: boolean;
@@ -34,6 +35,8 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
   const [targetEmail, setTargetEmail] = useState<string>('');
   const [targetName, setTargetName] = useState<string>('');
   const [targetRole, setTargetRole] = useState<'member' | 'restricted'>('restricted');
+  const dialogTitleId = useId();
+  const dialogRef = useDialogA11y(isOpen, onClose);
 
   if (!isOpen) return null;
 
@@ -150,7 +153,14 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
-      <div className="relative w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-100 overflow-hidden flex flex-col">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={dialogTitleId}
+        tabIndex={-1}
+        className="relative w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-100 overflow-hidden flex flex-col"
+      >
         {/* Google 4-Color Accent Bar */}
         <div className="h-1.5 w-full bg-gradient-to-r from-[#4285F4] via-[#EA4335] via-[#FBBC05] to-[#34A853]" />
 
@@ -178,7 +188,7 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
               </svg>
             </div>
             <div>
-              <h3 className="text-lg font-bold text-slate-900 tracking-tight">
+              <h3 id={dialogTitleId} className="text-lg font-bold text-slate-900 tracking-tight">
                 {isMasterCallerMode ? 'Add & Authorize User' : 'Google Authentication'}
               </h3>
               <p className="text-xs text-slate-500">
@@ -190,6 +200,7 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
           </div>
           <button
             onClick={onClose}
+            aria-label="Close dialog"
             className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />

@@ -22,6 +22,14 @@ describe('server app', () => {
     expect(res.status).toBe(401);
   });
 
+  it('gates every admin resource behind authentication', async () => {
+    for (const path of ['/api/cards', '/api/admins', '/api/users', '/api/ads']) {
+      const method = path === '/api/ads' ? 'post' : 'get';
+      const res = await request(app)[method](path).send({});
+      expect(res.status, `${method} ${path}`).toBe(401);
+    }
+  });
+
   it('rejects wildcard CORS but echoes an allowed origin', async () => {
     const evil = await request(app)
       .options('/api/health')

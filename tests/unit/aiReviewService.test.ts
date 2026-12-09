@@ -7,6 +7,7 @@ vi.mock('../../src/services/reviewGenerator', () => ({
 
 import {
   createMemoryQuotaStore,
+  createMemoryReviewCache,
   generateReviewUnified,
 } from '../../src/services/aiReviewService';
 import {
@@ -141,5 +142,72 @@ describe('unified AI review service', () => {
     const result = await generateReviewUnified({ ...validInput, isAdmin: true });
     expect(result.errorCode).toBe('INVALID_ARGUMENT');
     expect(mockGenerate).not.toHaveBeenCalled();
+  });
+
+  it('serves an identical request from cache without provider or quota cost', async () => {
+    mockGenerate.mockResolvedValue({
+      success: true,
+      review: 'Cached review',
+      reviewText: 'Cached review',
+      requestId: 'req-cache',
+      source: 'gemini',
+    });
+    const cache = createMemoryReviewCache({ now: () => 1_000_000, ttlMs: 60_000 });
+    const usage = vi.fn();
+
+    const first = await generateReviewUnified(validInput, {
+      cache,
+      allowCache: true,
+      usageSink: { record: usage },
+      quotaStore: createMemoryQuotaStore(() => 1_000_000),
+      limits: { perCardPerHour: 1, globalPerHour: 1 },
+    });
+    const second = await generateReviewUnified(validInput, {
+      cache,
+      allowCache: true,
+      usageSink: { record: usage },
+      quotaStore: createMemoryQuotaStore(() => 1_000_000),
+      limits: { perCardPerHour: 1, globalPerHour: 1 },
+    });
+
+    expect(first.source).toBe('gemini');
+    expect(second.source).toBe('cache');
+    expect(second.review).toBe('Cached review');
+    expect(mockGenerate).toHaveBeenCalledOnce();
+    expect(usage).toHaveBeenLastCalledWith(expect.objectContaining({ provider: 'cache' }));
+  });
+
+  it('expires cached reviews after the TTL', async () => {
+    mockGenerate.mockResolvedValue({
+      success: true,
+      review: 'Fresh review',
+      requestId: 'req-ttl',
+      source: 'gemini',
+    });
+    let clock = 1_000_000;
+    const cache = createMemoryReviewCache({ now: () => clock, ttlMs: 5_000 });
+
+    await generateReviewUnified(validInput, { cache, allowCache: true });
+    clock += 5_001;
+    const second = await generateReviewUnified(validInput, { cache, allowCache: true });
+
+    expect(second.source).toBe('gemini');
+    expect(mockGenerate).toHaveBeenCalledTimes(2);
+  });
+
+  it('can disable the cache explicitly', async () => {
+    mockGenerate.mockResolvedValue({
+      success: true,
+      review: 'No cache',
+      requestId: 'req-nocache',
+      source: 'gemini',
+    });
+    const cache = createMemoryReviewCache();
+
+    await generateReviewUnified(validInput, { cache, allowCache: false });
+    const second = await generateReviewUnified(validInput, { cache, allowCache: false });
+
+    expect(second.source).toBe('gemini');
+    expect(mockGenerate).toHaveBeenCalledTimes(2);
   });
 });

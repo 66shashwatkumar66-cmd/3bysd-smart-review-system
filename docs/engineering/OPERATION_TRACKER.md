@@ -28,19 +28,19 @@
 | Phase | Name | Status | Key evidence |
 |---|---|---|---|
 | 00 | Baseline, revalidation & blueprint | 🟡 PARTIAL | Blueprint + tracker + 144-row matrix created |
-| 01 | Test & verification harness | ✅ DONE | Vitest 13 files / 104 tests; tsc clean; CI runs tests |
+| 01 | Test & verification harness | ✅ DONE | Vitest 16 files / 123 tests; coverage 36.5%; micro-bench script; tsc clean; CI runs tests |
 | 02 | Schema & data contracts | 🟡 PARTIAL | zod + canonical enums; rules-drift contract test; admin bodies open |
 | 03 | Security rules hardening | 🟡 PARTIAL | Rules edited in-file; deploy BLOCKED |
-| 04 | Centralized authz & server identity | 🟡 PARTIAL | Token verifier + permission matrix; admin routes not fully migrated |
+| 04 | Centralized authz & server identity | 🟡 PARTIAL | Token verifier + permission matrix + `requirePermission` on all admin routes; restricted card scoping; inline ownership checks remain |
 | 05 | Backend modularization & public API | ✅ DONE | `/api/public/*` router, scan recorder, public client has no Firebase |
-| 06 | AI unification & cost controls | 🟡 PARTIAL | One service, quotas, usage sink, entitlement; no cache/moderation |
+| 06 | AI unification & cost controls | 🟡 PARTIAL | One service, quotas, usage sink, entitlement, cache, output cap; no moderation/persistent cost ledger |
 | 07 | Subscription enforcement | 🟡 PARTIAL | Server-side entitlement for public card + AI; rules still leak |
 | 08 | Analytics & ad integrity | 🟡 PARTIAL | Server ad eligibility/metrics; no aggregation pipeline |
 | 09 | Data migration & storage | 🟡 PARTIAL | Idempotent runner + logo extraction dry-run; not applied |
 | 10 | Performance & bundle | ✅ DONE | Lazy admin chunks, no Firebase on public route, fonts self-hosted |
-| 11 | Accessibility & UX resilience | 🟡 PARTIAL | Error boundary; modal aria/focus and table semantics open |
+| 11 | Accessibility & UX resilience | 🟡 PARTIAL | Error boundary; accessible dialog hook on 5 modals; table semantics open |
 | 12 | Observability & operations | 🟡 PARTIAL | Logs/metrics/request IDs/health; no tracing/retention policy |
-| 13 | Scalability & load validation | ⛔ BLOCKED | Local-only; production load tests require approval |
+| 13 | Scalability & load validation | 🟡 PARTIAL | Local micro-benchmarks + scan concurrency tests; production load tests require approval |
 | 14 | Final forensic audit & release gate | ⬜ NOT STARTED | Pending phases 02–13 |
 
 ---
@@ -86,20 +86,38 @@ Implemented:
   - `tests/components/CustomerReviewView.test.tsx` — customer UI states.
   - `tests/unit/*` — helpers, cache, ad eligibility, subscription, safe URL,
     token verifier, migration runner, review entitlement.
-- `package.json` scripts: `test`, `test:watch`, `test:coverage`, `typecheck`.
+- `package.json` scripts: `test`, `test:watch`, `test:coverage`, `typecheck`,
+  `bench`.
 - CI (`.github/workflows/ci.yml`): install → typecheck → tests → build.
 
 Measured evidence (2026-12-09):
 ```
 tsc --noEmit ............ clean
-vitest run .............. 13 files / 104 tests passed
-npm run build ........... OK (server.js 115.3 kB)
+vitest run .............. 16 files / 123 tests passed
+vitest --coverage ....... 36.5% statements / 37.0% lines
+npm run build ........... OK (server.js 121.6 kB)
+npm run bench ........... all hot paths above sanity floors
+```
+
+Local micro-benchmark snapshot (`npm run bench`, Node 26, win32/x64):
+```
+extractCardId (path)          788,425 ops/sec   p50 0.0012 ms
+isValidCardId               4,332,429 ops/sec   p50 204 ns
+isSafeHttpUrl               1,064,346 ops/sec   p50 879 ns
+evaluateReviewEntitlement     535,221 ops/sec   p50 0.0016 ms
+permission can()           44,539,660 ops/sec   p50 19 ns
+resolveRole                 7,481,950 ops/sec   p50 125 ns
+zod review input parse        242,340 ops/sec   p50 0.0039 ms
+finalizeReviewText (1.4 KB)    29,427 ops/sec   p50 0.0335 ms
 ```
 
 Residual / next:
-- `@vitest/coverage-v8` is not installed, so `test:coverage` cannot run yet.
+- Coverage is 36.5% statements: strong on new modules, weak on legacy UI and
+  `server.ts`. Raise with route/admin tests before claiming broad coverage.
 - Firestore rules tests need the emulator (Java/Firebase CLI absent) → BLOCKED.
 - Playwright E2E not installed/verified.
+- Benchmarks are CPU micro-measurements, not load tests; production concurrency
+  validation remains BLOCKED without approval.
 - Import note: `tests/api/server.test.ts` imports `'../../server.ts'` explicitly
   because the new `server/` directory shadows extensionless resolution.
 
@@ -122,11 +140,9 @@ Implemented:
 Residual:
 - Ad placement rules accept two legacy values (`top_banner`, `below_tags`) not
   rendered by the UI; the contract test allows the documented superset.
-- Server still redeclares some entity shapes (`CardRecord` in `server.ts`).
-- No generated OpenAPI/API types.
+- No generated OpenAPI/API types; admin request bodies are not schema-validated.
 
 Next:
-- Replace the `server.ts` duplicate interfaces with imports from `src/types.ts`.
 - Add a contract test for admin request bodies.
 - Add OpenAPI generation.
 
@@ -171,17 +187,30 @@ Implemented:
   fallback, SHA-256-keyed bounded cache, revocation check, fail closed.
 - `server/security/permissions.ts`: role → permission matrix and ownership
   helpers.
-- `server.ts` admin gate now uses the verifier.
+- `server.ts` `requirePermission(permission)` middleware: verifies the token,
+  resolves the effective role from the stored profile (Admin SDK or legacy
+  client read), degrades revoked/unreadable profiles to `member`, then applies
+  the matrix.
+- All admin routes now declare a permission: `system:metrics`, `cards:*`,
+  `admins:manage`, `users:manage`, `ads:manage`.
+- `GET /api/cards` is role-scoped: master sees all, restricted sees only owned
+  cards, members are rejected.
+- `DELETE /api/users/:uid` and user listing use `users:manage`; profile
+  revocation (`accessRevoked`) is enforced during role resolution.
+- Route-level auth tests cover `/api/metrics`, `/api/cards`, `/api/admins`,
+  `/api/users`, `/api/ads`.
 
 Residual:
-- Not every legacy admin route calls the permission matrix yet; some still use
-  ad-hoc master checks.
+- `/api/cards/:id/assign`, `/api/upload-logo` and `/api/users` (self-service)
+  still perform inline ownership/master checks rather than permission-only
+  checks.
 - Client-side role resolution still exists for presentation.
 - `x-admin-id` header remains in allowed headers (legacy).
 
 Next:
-- Apply `requirePermission()` to every admin route and add route-level tests.
-- Remove client-trusted role fallbacks one route at a time.
+- Migrate the remaining inline checks to permission + ownership helpers.
+- Add tests that exercise a restricted role end-to-end (needs emulator or
+  seeded profile fixture).
 
 ---
 
@@ -227,18 +256,20 @@ Implemented:
   entitlement + authoritative field override.
 - `server.ts` AI route uses the same service and entitlement.
 - Rate limit on AI route; per-card and global hourly quota.
+- In-process TTL/LRU response cache (SHA-256 keys) that skips provider + quota
+  on hit; disabled under tests and via `AI_RESPONSE_CACHE_DISABLED`.
+- Output normalization: markup stripped, whitespace collapsed, 1,200-char cap.
+- Model IDs configurable via `AI_PRIMARY_MODEL` / `AI_SECONDARY_MODEL`.
 
 Residual:
 - Usage sink is console-only (no persistent cost ledger or budget alert).
-- No AI response cache.
-- Model IDs still hardcoded.
-- Output moderation/max length not fully enforced.
+- No moderation pipeline.
 - Fallback is opt-in via env flag (deliberate).
 
 Next:
 - Persistent usage sink + alert threshold.
-- Exact-match response cache keyed by normalized inputs.
-- Env-configured model IDs and explicit output cap.
+- Optional shared cache (Redis/Firestore) for multi-instance deployments.
+- Moderation/length policy aligned with Google review policy.
 
 ---
 
@@ -331,16 +362,23 @@ Implemented:
 - Safe external URL handling in `CustomerReviewView`.
 - Success/info toasts auto-dismiss; errors intentionally persist.
 - Subscription/expired/upcoming states have clean customer copy.
+- `src/hooks/useDialogA11y.ts`: Escape close, focus trap, focus restore.
+- Applied to `AssignCardModal`, `BatchGeneratorModal`, `GoogleAuthModal`,
+  `FirebaseDiagnosticsModal`, `MobileSimulatorModal` with `role="dialog"`,
+  `aria-modal`, `aria-labelledby` and labelled close buttons.
+- `tests/hooks/useDialogA11y.test.tsx` covers focus move, Escape, Tab and
+  Shift+Tab wrapping.
 
 Residual:
-- Modals lack `role="dialog"`/`aria-modal` and focus trapping.
+- Inline modals in `CardsTable`, `MasterAdminView`, `UsersManagementView`,
+  `AdvertisementManagementView` still lack the hook.
 - Div-based tables lack table semantics.
 - No tab loading skeletons.
 - No i18n framework.
 - Hardcoded experience tags.
 
 Next:
-- Add a reusable accessible modal primitive and keyboard tests.
+- Apply `useDialogA11y` to the remaining inline modals.
 - Add semantic table roles or real tables.
 
 ---
@@ -369,13 +407,29 @@ Blocker:
 
 ## Phase 13 — Scalability & load validation
 
-**Status:** ⛔ BLOCKED
+**Status:** 🟡 PARTIAL (local only)
 
 Prepared:
 - Rate limiter has a pluggable store contract (memory default, Redis/Firestore
   possible).
 - Scan recording prefers transactions.
 - Index file and emulator config exist.
+- `scripts/bench/micro.ts` (`npm run bench`) measures the hot pure functions
+  with warmup, p50/p95/p99 and engine-specific sanity floors.
+- `tests/unit/scanRecorder.test.ts` covers same-instance dedupe, concurrent
+  retries, existing-log duplicates and client-fallback counter failures.
+
+Measured local snapshot (2026-12-09, Node 26, win32/x64):
+```
+extractCardId (path)          788,425 ops/sec
+isValidCardId               4,332,429 ops/sec
+isSafeHttpUrl               1,064,346 ops/sec
+evaluateReviewEntitlement     535,221 ops/sec
+permission can()           44,539,660 ops/sec
+resolveRole                 7,481,950 ops/sec
+zod review input parse        242,340 ops/sec
+finalizeReviewText (1.4 KB)    29,427 ops/sec
+```
 
 Blocked:
 - Production load tests, autoscaling validation and Firestore quota tests require
@@ -384,8 +438,8 @@ Blocked:
 - Redis/queue integration would add cost/infrastructure.
 
 Local next steps:
-- Add local micro-benchmarks for pure helpers and the public router.
-- Add a concurrency test for the dedupe path.
+- Add public-router request benchmarks with a mocked Firestore.
+- Add a sustained-soak test once a staging project is approved.
 
 ---
 
@@ -412,8 +466,10 @@ Planned outputs:
 | Check | Result |
 |---|---|
 | `tsc --noEmit` | clean |
-| `vitest run` | 13 files / 104 tests passed |
-| `npm run build` | OK; `server.js` 115.3 kB |
+| `vitest run` | 16 files / 123 tests passed |
+| `vitest run --coverage` | 36.5% statements / 37.0% lines |
+| `npm run build` | OK; `server.js` 121.6 kB |
+| `npm run bench` | all hot paths above sanity floors |
 | Public route Firebase-free | verified by chunk grep/preload |
 | QR/NFC URL compatibility | preserved (no route changes) |
 | Git push | ⛔ blocked (permissions) |

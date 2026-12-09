@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useId, useState, useEffect } from 'react';
 import {
   X,
   CheckCircle2,
@@ -16,6 +16,7 @@ import {
   runFirebaseDiagnostics,
   FirebaseDiagnosticReport,
 } from '../utils/firebaseDiagnostics';
+import { useDialogA11y } from '../hooks/useDialogA11y';
 
 interface FirebaseDiagnosticsModalProps {
   isOpen: boolean;
@@ -31,6 +32,8 @@ export const FirebaseDiagnosticsModal: React.FC<FirebaseDiagnosticsModalProps> =
   const [report, setReport] = useState<FirebaseDiagnosticReport | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [copiedDomain, setCopiedDomain] = useState<boolean>(false);
+  const dialogTitleId = useId();
+  const dialogRef = useDialogA11y(isOpen, onClose);
 
   const refreshDiagnostics = async () => {
     setLoading(true);
@@ -58,7 +61,14 @@ export const FirebaseDiagnosticsModal: React.FC<FirebaseDiagnosticsModalProps> =
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
-      <div className="relative w-full max-w-xl bg-white rounded-2xl sm:rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={dialogTitleId}
+        tabIndex={-1}
+        className="relative w-full max-w-xl bg-white rounded-2xl sm:rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]"
+      >
         {/* Google 4-Color Accent Bar */}
         <div className="h-1.5 w-full bg-gradient-to-r from-[#4285F4] via-[#EA4335] via-[#FBBC05] to-[#34A853]" />
 
@@ -69,7 +79,7 @@ export const FirebaseDiagnosticsModal: React.FC<FirebaseDiagnosticsModalProps> =
               <ShieldAlert className="w-5 h-5 text-[#1A73E8]" />
             </div>
             <div>
-              <h3 className="text-base sm:text-lg font-extrabold text-slate-900">
+              <h3 id={dialogTitleId} className="text-base sm:text-lg font-extrabold text-slate-900">
                 Firebase & OAuth Diagnostics
               </h3>
               <p className="text-xs text-slate-500">
@@ -79,6 +89,7 @@ export const FirebaseDiagnosticsModal: React.FC<FirebaseDiagnosticsModalProps> =
           </div>
           <button
             onClick={onClose}
+            aria-label="Close dialog"
             className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 transition-colors"
           >
             <X className="w-5 h-5" />
