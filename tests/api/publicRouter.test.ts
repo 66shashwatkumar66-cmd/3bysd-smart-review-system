@@ -28,8 +28,8 @@ function card(overrides: Partial<CardRecord> = {}): CardRecord {
 }
 
 function appWith(overrides: Partial<Parameters<typeof createPublicRouter>[0]> = {}) {
-  const recordScan = vi.fn(async () => ({ recorded: true }));
-  const recordAdMetric = vi.fn(async () => true);
+  const recordScan = vi.fn(async (_event: unknown) => ({ recorded: true }));
+  const recordAdMetric = vi.fn(async (_id: string, _metric: string) => true);
   const app = express();
   app.use(express.json());
   app.use(
@@ -83,6 +83,8 @@ describe('public API router', () => {
     expect(res.status).toBe(200);
     expect(res.body.subscriptionAccessible).toBe(false);
     expect(res.body.restrictionReason).toBe('expired');
+    // Server-side entitlement: the paywalled destination must not be returned.
+    expect(res.body.card.googleReviewUrl).toBe('');
   });
 
   it('records a scan with the schema-validated event id', async () => {

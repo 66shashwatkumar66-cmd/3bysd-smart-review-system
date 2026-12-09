@@ -2,14 +2,35 @@ import {
   generateReviewUnified,
   createConsoleUsageSink,
 } from '../src/services/aiReviewService';
+import { getAdminFirestore } from '../server/integrations/adminFirestore';
+import { evaluateReviewEntitlement } from '../server/services/reviewEntitlement';
+import type { CardRecord } from '../src/types';
 
 /**
  * Vercel serverless entry for POST /api/generate-review.
  *
  * Thin adapter only: validation, quotas, fallback and Gemini resilience live in
- * src/services/aiReviewService.ts, shared with the Express server. This removes
- * the previous duplicated 700-line AI implementation.
+ * src/services/aiReviewService.ts, shared with the Express server. Card status,
+ * subscription and AI-toggle enforcement are shared too, so this deployment
+ * cannot bypass the checks the Express route performs.
  */
+
+type CardLookup =
+  | { status: 'found'; card: CardRecord }
+  | { status: 'missing' }
+  | { status: 'unavailable' };
+
+async function lookupCard(cardId: string): Promise<CardLookup> {
+  try {
+    const db = await getAdminFirestore();
+    if (!db) return { status: 'unavailable' };
+    const snap = await db.collection('cards').doc(cardId).get();
+    if (!snap.exists) return { status: 'missing' };
+    return { status: 'found', card: { id: snap.id, ...(snap.data() as Omit<CardRecord, 'id'>) } };
+  } catch {
+    return { status: 'unavailable' };
+  }
+}
 
 const WINDOW_MS = 10 * 60_000;
 const MAX_PER_IP = 30;
@@ -36,7 +57,9 @@ function checkRateLimit(ip: string): { allowed: boolean; retryAfter: number } {
 
 function statusForError(errorCode?: string, message?: string): number {
   if (errorCode === 'MISSING_OPTIONS' || errorCode === 'INVALID_ARGUMENT') return 400;
-  if (errorCode === 'CARD_DISABLED' || errorCode === 'AI_DISABLED') return 403;
+  if (errorCode === 'CARD_DISABLED' || errorCode === 'AI_DISABLED' || errorCode === 'CARD_UNASSIGNED') return 403;
+  if (errorCode === 'CARD_NOT_FOUND') return 404;
+  if (errorCode === 'ENTITLEMENT_UNAVAILABLE') return 503;
   if (errorCode === 'RESOURCE_EXHAUSTED' || errorCode === 'QUOTA_EXHAUSTED') return 429;
   if (
     errorCode === 'API_KEY_MISSING' ||
@@ -118,10 +141,49 @@ export default async function handler(req: any, res: any) {
       });
     }
 
-    const result = await generateReviewUnified(
-      { ...body, cardId },
-      { usageSink: createConsoleUsageSink() }
-    );
+    // Fail closed: this adapter cannot see card state without the Admin SDK,
+    // and generating a review for an arbitrary ID would bypass entitlements.
+    const lookup = await lookupCard(cardId);
+    if (lookup.status === 'unavailable') {
+      return res.status(503).json({
+        success: false,
+        error: 'Review generation is temporarily unavailable. Please try again shortly.',
+        message: 'Review generation is temporarily unavailable. Please try again shortly.',
+        errorCode: 'ENTITLEMENT_UNAVAILABLE',
+      });
+    }
+    if (lookup.status === 'missing') {
+      return res.status(404).json({
+        success: false,
+        error: 'This review stand could not be found. Please scan the QR code again.',
+        message: 'This review stand could not be found. Please scan the QR code again.',
+        errorCode: 'CARD_NOT_FOUND',
+      });
+    }
+
+    const entitlement = evaluateReviewEntitlement(lookup.card);
+    if (!entitlement.allowed) {
+      return res.status(entitlement.httpStatus).json({
+        success: false,
+        error: entitlement.message,
+        message: entitlement.message,
+        subscriptionStatus: entitlement.subscriptionStatus,
+        errorCode: entitlement.errorCode,
+      });
+    }
+
+    const enriched = {
+      ...body,
+      cardId,
+      // Authoritative values win over client-supplied ones.
+      businessName: lookup.card.businessName || body.businessName,
+      category: lookup.card.category || body.category,
+      businessDescription:
+        body.businessDescription || lookup.card.businessDescription || lookup.card.promptStarter,
+      aiReviewEnabled: lookup.card.aiReviewEnabled,
+    };
+
+    const result = await generateReviewUnified(enriched, { usageSink: createConsoleUsageSink() });
 
     if (!result.success) {
       return res.status(statusForError(result.errorCode, result.error)).json(result);

@@ -57,6 +57,7 @@ describe('CustomerReviewView', () => {
         onRetry={() => {}}
       />
     );
-    expect(screen.getByText(/Unable to connect/i)).toBeTruthy();
+    expect(screen.getAllByText(/Unable to connect/i).length).toBeGreaterThan(0);
+    expect(screen.getByText(/stand service/i)).toBeTruthy();
   });
 });

@@ -1,4 +1,14 @@
-export type SubscriptionStatus = 'unconfigured' | 'upcoming' | 'active' | 'expired';
+import type {
+  CardReviewTone,
+  AiReviewTone,
+  ReviewLanguageValue,
+  AdPlacementValue,
+  ScanSourceValue,
+  ScanOutcomeValue,
+  SubscriptionStatusValue,
+} from './domain/enums';
+
+export type SubscriptionStatus = SubscriptionStatusValue;
 
 /** Public card lookup lifecycle shared by the customer entry and review view. */
 export type CustomerLoadState = 'loading' | 'success' | 'not_found' | 'error' | 'invalid_id';
@@ -24,7 +34,7 @@ export interface CardRecord {
   assignedToUid?: string;   // Assigned user Google UID
   assignedToName?: string;  // Assigned user display name
   customKeywords?: string[]; // Custom experience tags/keywords for this business
-  reviewTone?: 'enthusiastic' | 'friendly' | 'professional' | 'concise'; // Tone for AI review generation
+  reviewTone?: CardReviewTone; // Tone for AI review generation
   promptStarter?: string; // Optional custom guidance for AI review generator
   customHeadline?: string; // Optional custom headline on customer review page
   logoUrl?: string; // Optional business logo URL (Firebase/server uploaded)
@@ -38,8 +48,8 @@ export interface CardRecord {
   updatedAt: string;
 }
 
-export type ScanSource = 'qr' | 'nfc' | 'direct';
-export type ScanOutcome = 'allowed' | 'expired' | 'upcoming' | 'disabled' | 'unassigned';
+export type ScanSource = ScanSourceValue;
+export type ScanOutcome = ScanOutcomeValue;
 
 export interface ScanLogRecord {
   id: string;
@@ -75,8 +85,8 @@ export interface AdminUser {
   updatedAt: string;
 }
 
-export type ReviewLanguage = 'en' | 'hinglish';
-export type ReviewTone = 'casual' | 'warm' | 'professional' | 'enthusiastic' | 'direct';
+export type ReviewLanguage = ReviewLanguageValue;
+export type ReviewTone = AiReviewTone;
 
 export interface GenerateReviewRequest {
   businessName: string;
@@ -102,7 +112,7 @@ export interface GenerateReviewResponse {
   errorCode?: string;
 }
 
-export type AdPlacement = 'below_biz_info' | 'between_sections' | 'below_draft' | 'footer' | 'disabled';
+export type AdPlacement = AdPlacementValue;
 export type AdStatus = 'active' | 'paused';
 
 export interface Advertisement {

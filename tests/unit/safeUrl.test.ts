@@ -34,8 +34,11 @@ describe('safeUrl', () => {
 
   it('accepts Google review hosts and rejects lookalikes', () => {
     expect(isSafeGoogleReviewUrl('https://g.page/r/abc/review')).toBe(true);
-    expect(isSafeGoogleReviewUrl('https://maps.app.goo.gl/abc')).toBe(false);
+    // Legitimate Google Maps short links share the goo.gl domain.
+    expect(isSafeGoogleReviewUrl('https://maps.app.goo.gl/abc')).toBe(true);
+    expect(isSafeGoogleReviewUrl('https://goo.gl/maps/abc')).toBe(true);
     expect(isSafeGoogleReviewUrl('https://google.com.evil.example/review')).toBe(false);
+    expect(isSafeGoogleReviewUrl('https://evil.example/google.com/review')).toBe(false);
     expect(isSafeGoogleReviewUrl('javascript:alert(1)')).toBe(false);
   });
 });

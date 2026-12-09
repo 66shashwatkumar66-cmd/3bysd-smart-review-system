@@ -1,4 +1,6 @@
+import type { App } from 'firebase-admin/app';
 import type { Firestore } from 'firebase-admin/firestore';
+import type { Auth } from 'firebase-admin/auth';
 
 /**
  * Optional Firebase Admin SDK integration.
@@ -10,11 +12,13 @@ import type { Firestore } from 'firebase-admin/firestore';
  *   3. the Firestore emulator (FIRESTORE_EMULATOR_HOST) for local tests.
  *
  * When none of those are configured we return null and the caller falls back
- * to the legacy unauthenticated client path. That keeps local development
- * working while making the secure path the default in production.
+ * to the legacy client path. That keeps local development working while making
+ * the secure path the default in production.
  */
 
-let cached: Promise<Firestore | null> | null = null;
+let adminAppPromise: Promise<App | null> | null = null;
+let firestorePromise: Promise<Firestore | null> | null = null;
+let authPromise: Promise<Auth | null> | null = null;
 
 function hasExplicitCredentials(): boolean {
   return Boolean(
@@ -25,7 +29,7 @@ function hasExplicitCredentials(): boolean {
 }
 
 function hasEmulator(): boolean {
-  return Boolean(process.env.FIRESTORE_EMULATOR_HOST);
+  return Boolean(process.env.FIRESTORE_EMULATOR_HOST || process.env.FIREBASE_AUTH_EMULATOR_HOST);
 }
 
 function hasAdc(): boolean {
@@ -42,50 +46,88 @@ export function isAdminFirestoreConfigured(): boolean {
   return hasExplicitCredentials() || hasEmulator() || hasAdc();
 }
 
-async function initAdminFirestore(): Promise<Firestore | null> {
+async function initAdminApp(): Promise<App | null> {
   if (!isAdminFirestoreConfigured()) return null;
 
   try {
     const { getApps, initializeApp, cert, applicationDefault } = await import('firebase-admin/app');
-    const { getFirestore } = await import('firebase-admin/firestore');
 
     const appName = 'server-admin';
     const existing = getApps().find((app) => app.name === appName);
-    const adminApp =
-      existing ||
-      initializeApp(
-        {
-          projectId:
-            process.env.FIREBASE_ADMIN_PROJECT_ID ||
-            process.env.GOOGLE_CLOUD_PROJECT ||
-            process.env.GCLOUD_PROJECT,
-          credential: hasExplicitCredentials()
-            ? cert({
-                projectId: process.env.FIREBASE_ADMIN_PROJECT_ID,
-                clientEmail: process.env.FIREBASE_ADMIN_CLIENT_EMAIL,
-                privateKey: String(process.env.FIREBASE_ADMIN_PRIVATE_KEY).replace(/\\n/g, '\n'),
-              })
-            : applicationDefault(),
-        },
-        appName
-      );
+    if (existing) return existing;
 
-    return getFirestore(adminApp);
+    return initializeApp(
+      {
+        projectId:
+          process.env.FIREBASE_ADMIN_PROJECT_ID ||
+          process.env.GOOGLE_CLOUD_PROJECT ||
+          process.env.GCLOUD_PROJECT,
+        credential: hasExplicitCredentials()
+          ? cert({
+              projectId: process.env.FIREBASE_ADMIN_PROJECT_ID,
+              clientEmail: process.env.FIREBASE_ADMIN_CLIENT_EMAIL,
+              privateKey: String(process.env.FIREBASE_ADMIN_PRIVATE_KEY).replace(/\\n/g, '\n'),
+            })
+          : applicationDefault(),
+      },
+      appName
+    );
   } catch (err) {
-    console.warn('[Server] Firebase Admin SDK unavailable; falling back to client SDK:', (err as Error)?.message);
+    console.warn(
+      '[Server] Firebase Admin SDK unavailable; falling back to client SDK:',
+      (err as Error)?.message
+    );
     return null;
   }
 }
 
+/** Lazily initializes and returns the shared Admin app (or null when unconfigured). */
+export function getAdminApp(): Promise<App | null> {
+  if (!adminAppPromise) {
+    adminAppPromise = initAdminApp();
+  }
+  return adminAppPromise;
+}
+
 /** Lazily initializes and returns the Admin Firestore instance. */
 export function getAdminFirestore(): Promise<Firestore | null> {
-  if (!cached) {
-    cached = initAdminFirestore();
+  if (!firestorePromise) {
+    firestorePromise = (async () => {
+      const app = await getAdminApp();
+      if (!app) return null;
+      try {
+        const { getFirestore } = await import('firebase-admin/firestore');
+        return getFirestore(app);
+      } catch (err) {
+        console.warn('[Server] Admin Firestore unavailable:', (err as Error)?.message);
+        return null;
+      }
+    })();
   }
-  return cached;
+  return firestorePromise;
+}
+
+/** Lazily initializes and returns the Admin Auth instance. */
+export function getAdminAuth(): Promise<Auth | null> {
+  if (!authPromise) {
+    authPromise = (async () => {
+      const app = await getAdminApp();
+      if (!app) return null;
+      try {
+        const { getAuth } = await import('firebase-admin/auth');
+        return getAuth(app);
+      } catch (err) {
+        console.warn('[Server] Admin Auth unavailable:', (err as Error)?.message);
+        return null;
+      }
+    })();
+  }
+  return authPromise;
 }
 
 /** Test helper. */
 export function resetAdminFirestoreCache(): void {
-  cached = null;
+  adminAppPromise = null;
+  firestorePromise = null;
+  authPromise = null;
 }

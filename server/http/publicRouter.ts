@@ -79,9 +79,14 @@ export function createPublicRouter(deps: PublicApiDeps): Router {
       // Public responses are deliberately cached for a short window: they are
       // non-personal and this absorbs scan bursts without stale data for long.
       res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
+      // Entitlement is enforced here, not in the client: a restricted card must
+      // never leak its review destination even if the UI is bypassed.
+      const cardForPublic = accessible
+        ? { ...card, subscriptionStatus: subscription.status }
+        : { ...card, googleReviewUrl: '', subscriptionStatus: subscription.status };
       return res.json({
         success: true,
-        card: deps.sanitizeCard({ ...card, subscriptionStatus: subscription.status }),
+        card: deps.sanitizeCard(cardForPublic),
         subscriptionAccessible: accessible,
         subscriptionStatus: subscription.status,
         restrictionReason,

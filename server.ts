@@ -25,9 +25,11 @@ import { isSafeHttpUrl } from './src/utils/safeUrl';
 import { createLogger } from './server/observability/logger';
 import { incrementCounter, observeTiming, snapshotMetrics } from './server/observability/metrics';
 import { createRateLimiter } from './server/security/rateLimit';
-import { getAdminFirestore } from './server/integrations/adminFirestore';
+import { getAdminFirestore, getAdminAuth } from './server/integrations/adminFirestore';
 import { createScanRecorder } from './server/services/scanRecorder';
 import { createPublicRouter } from './server/http/publicRouter';
+import { createTokenVerifier } from './server/auth/tokenVerifier';
+import { evaluateReviewEntitlement } from './server/services/reviewEntitlement';
 import { FieldValue } from 'firebase-admin/firestore';
 
 dotenv.config();
@@ -118,6 +120,7 @@ app.set('trust proxy', 1);
 app.use((req, res, next) => {
   const origin = req.headers.origin;
   const isLocalOrigin =
+    process.env.NODE_ENV !== 'production' &&
     typeof origin === 'string' &&
     /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
 
@@ -300,59 +303,29 @@ interface AuthenticatedRequest extends Request {
 }
 
 /**
- * Verifies a Firebase Auth ID token against Google Identity Toolkit.
- * Never defaults to authorized if missing or invalid.
+ * Verifies a Firebase Auth ID token.
+ *
+ * Prefers the Admin SDK (local signature verification + revocation check) and
+ * falls back to Google Identity Toolkit for deployments without service
+ * account credentials. Never defaults to authorized if missing or invalid.
  */
+const tokenVerifier = createTokenVerifier({
+  masterEmail: MASTER_ADMIN_EMAIL,
+  get apiKey() {
+    return firebaseAppletConfig.apiKey || process.env.VITE_FIREBASE_API_KEY;
+  },
+  getAdminAuth: async () => {
+    const auth = await getAdminAuth();
+    return auth ? { verifyIdToken: (token, revoked) => auth.verifyIdToken(token, revoked) } : null;
+  },
+});
+
 async function verifyFirebaseIdToken(req: Request): Promise<VerifiedAuthUser | null> {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return null;
   }
-  const idToken = authHeader.slice(7).trim();
-  if (!idToken || idToken.length < 20) {
-    return null;
-  }
-
-  const apiKey = firebaseAppletConfig.apiKey || process.env.VITE_FIREBASE_API_KEY;
-  if (!apiKey) {
-    return null;
-  }
-
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
-    const resp = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken }),
-        signal: controller.signal,
-      }
-    );
-    clearTimeout(timer);
-
-    if (!resp.ok) {
-      return null;
-    }
-
-    const data: any = await resp.json();
-    const user = Array.isArray(data?.users) ? data.users[0] : null;
-    if (!user || !user.localId || !user.email) {
-      return null;
-    }
-
-    const cleanEmail = String(user.email).trim().toLowerCase();
-    const emailVerified = Boolean(user.emailVerified);
-    return {
-      uid: String(user.localId),
-      email: cleanEmail,
-      emailVerified,
-      isMaster: emailVerified && cleanEmail === MASTER_ADMIN_EMAIL,
-    };
-  } catch {
-    return null;
-  }
+  return tokenVerifier.verify(authHeader.slice(7));
 }
 
 async function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
@@ -690,13 +663,11 @@ const aiUsageSink = {
 // ================= Health Check =================
 
 app.get('/api/health', (_req: Request, res: Response) => {
+  // Deliberately minimal: no dependency/secret/config disclosure to anonymous
+  // callers. Detailed operational state is exposed only via /api/metrics.
   res.json({
     success: true,
     status: 'ok',
-    database: serverDb ? 'firestore' : 'local_fallback',
-    adminSdk: Boolean(process.env.FIREBASE_ADMIN_PROJECT_ID || process.env.FIRESTORE_EMULATOR_HOST),
-    aiConfigured: Boolean(process.env.GEMINI_API_KEY),
-    uptimeSeconds: snapshotMetrics().uptimeSeconds,
     timestamp: new Date().toISOString(),
   });
 });
@@ -724,8 +695,10 @@ app.get('/api/cards/:id', async (req: Request, res: Response) => {
   }
 
   const subCheck = isSubscriptionAccessible(card);
+  const entitled = card.status === 'assigned' && subCheck.accessible;
   const publicCard = sanitizePublicCard({
     ...card,
+    googleReviewUrl: entitled ? card.googleReviewUrl : '',
     subscriptionStatus: subCheck.status,
   });
 
@@ -746,7 +719,7 @@ app.get('/api/cards/:id', async (req: Request, res: Response) => {
   return res.json({
     success: true,
     card: publicCard,
-    subscriptionAccessible: card.status !== 'disabled' && subCheck.accessible,
+    subscriptionAccessible: entitled,
     subscriptionStatus: subCheck.status,
     subscriptionMessage:
       card.status === 'disabled'
@@ -1375,32 +1348,14 @@ app.post('/api/generate-review', aiRateLimit, async (req: Request, res: Response
       try {
         const { card: targetCard } = await fetchAuthoritativeCardServer(cleanCardId);
         if (targetCard) {
-          if (targetCard.status === 'disabled') {
-            return res.status(403).json({
+          const entitlement = evaluateReviewEntitlement(targetCard);
+          if (!entitlement.allowed) {
+            return res.status(entitlement.httpStatus).json({
               success: false,
-              error: 'This QR stand is currently disabled. Please contact the business for assistance.',
-              message: 'This QR stand is currently disabled. Please contact the business for assistance.',
-              errorCode: 'CARD_DISABLED',
-            });
-          }
-
-          const subCheck = isSubscriptionAccessible(targetCard);
-          if (!subCheck.accessible) {
-            return res.status(403).json({
-              success: false,
-              error: subCheck.customerMessage || 'This QR subscription is not active.',
-              message: subCheck.customerMessage || 'This QR subscription is not active.',
-              subscriptionStatus: subCheck.status,
-              errorCode: 'SUBSCRIPTION_INACTIVE',
-            });
-          }
-
-          if (targetCard.aiReviewEnabled === false) {
-            return res.status(403).json({
-              success: false,
-              error: 'AI Review Assistant is disabled for this card configuration.',
-              message: 'AI Review Assistant is disabled for this card configuration.',
-              errorCode: 'AI_DISABLED',
+              error: entitlement.message,
+              message: entitlement.message,
+              subscriptionStatus: entitlement.subscriptionStatus,
+              errorCode: entitlement.errorCode,
             });
           }
 

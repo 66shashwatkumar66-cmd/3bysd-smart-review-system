@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { app } from '../../server';
+// NOTE: explicit `.ts` is required because the `server/` directory shadows the
+// extensionless `../../server` specifier that used to resolve to `server.ts`.
+import { app } from '../../server.ts';
 
 /**
  * Smoke tests for the Express app. These deliberately avoid any route that
