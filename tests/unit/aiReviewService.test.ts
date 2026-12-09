@@ -177,6 +177,33 @@ describe('unified AI review service', () => {
     expect(usage).toHaveBeenLastCalledWith(expect.objectContaining({ provider: 'cache' }));
   });
 
+  it('keeps only two bounded recent drafts in the provider prompt', async () => {
+    mockGenerate.mockResolvedValue({
+      success: true,
+      review: 'A helpful visit.',
+      requestId: 'req-drafts',
+      source: 'gemini',
+    });
+
+    await generateReviewUnified(
+      {
+        ...validInput,
+        recentDrafts: ['a'.repeat(800), 'b'.repeat(800), 'c'.repeat(800)],
+      },
+      {
+        cache: null,
+        quotaStore: createMemoryQuotaStore(() => 1_000_000),
+        limits: { perCardPerHour: 100, globalPerHour: 100 },
+      }
+    );
+
+    expect(mockGenerate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        recentDrafts: ['a'.repeat(500), 'b'.repeat(500)],
+      })
+    );
+  });
+
   it('expires cached reviews after the TTL', async () => {
     mockGenerate.mockResolvedValue({
       success: true,

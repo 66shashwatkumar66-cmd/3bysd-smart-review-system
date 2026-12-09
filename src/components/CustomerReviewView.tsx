@@ -372,7 +372,7 @@ export const CustomerReviewView: React.FC<CustomerReviewViewProps> = ({
           notes: customNotes.trim() || undefined,
           language: activeLang,
           tone: activeTone,
-          recentDrafts,
+          recentDrafts: recentDrafts.slice(0, 2).map((draft) => draft.slice(0, 500)),
           cardId: card?.id || cardId,
           aiReviewEnabled: effectiveAiReviewEnabled,
         },

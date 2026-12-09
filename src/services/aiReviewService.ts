@@ -29,7 +29,11 @@ export const reviewServiceInputSchema = z
     tone: z
       .enum(['casual', 'warm', 'professional', 'enthusiastic', 'direct', 'friendly', 'concise'])
       .optional(),
-    recentDrafts: z.array(z.string().max(1000)).max(4).optional(),
+    recentDrafts: z
+      .array(z.string().max(1000))
+      .max(6)
+      .optional()
+      .transform((drafts) => drafts?.slice(0, 2).map((draft) => draft.slice(0, 500))),
     aiReviewEnabled: z.boolean().optional(),
     requestId: z.string().trim().max(96).optional(),
   })

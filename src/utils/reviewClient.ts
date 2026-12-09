@@ -185,76 +185,12 @@ function getFriendlyReviewHttpError(status: number, extracted: string, errorCode
   return isGenericPlatformMessage ? `Unable to generate review right now (${status}). Please tap Try Again.` : normalized;
 }
 
-function isClientRetryableReviewFailure(status: number | null, errorCode?: string): boolean {
-  // Never auto-retry permanent configuration, validation, permission, or exhausted account quota errors
-  const permanentCodes = new Set([
-    'MISSING_OPTIONS',
-    'INVALID_ARGUMENT',
-    'AI_DISABLED',
-    'CARD_DISABLED',
-    'SUBSCRIPTION_INACTIVE',
-    'API_KEY_MISSING',
-    'API_KEY_INVALID',
-    'PERMISSION_DENIED',
-    'QUOTA_EXHAUSTED',
-    'METHOD_NOT_ALLOWED',
-    'INVALID_JSON',
-  ]);
-  if (errorCode && permanentCodes.has(errorCode)) {
-    return false;
-  }
-  if (status === 400 || status === 401 || status === 403 || status === 405) {
-    return false;
-  }
-  if (
-    status === 502 ||
-    status === 503 ||
-    status === 504 ||
-    status === 500 ||
-    status === 429 ||
-    errorCode === 'NETWORK_ERROR' ||
-    errorCode === 'TIMEOUT' ||
-    errorCode === 'EMPTY_RESPONSE' ||
-    errorCode === 'RESOURCE_EXHAUSTED' ||
-    errorCode === 'UPSTREAM_ERROR' ||
-    errorCode === 'HTTP_503' ||
-    errorCode === 'HTTP_502'
-  ) {
-    return true;
-  }
-  return false;
-}
-
-function waitWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(new DOMException('Aborted', 'AbortError'));
-      return;
-    }
-    const timer = setTimeout(() => {
-      if (signal) signal.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(new DOMException('Aborted', 'AbortError'));
-    };
-    if (signal) {
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
-  });
-}
-
 export async function generateAiReview(
   payload: GenerateReviewRequest,
-  signal?: AbortSignal,
-  options?: { maxAutoRetries?: number }
+  signal?: AbortSignal
 ): Promise<GenerateReviewResponse> {
-  const maxAutoRetries = options?.maxAutoRetries ?? 1;
-
   const executeSingleAttempt = async (): Promise<{
     response: GenerateReviewResponse;
-    httpStatus: number | null;
   }> => {
     const timeoutController = new AbortController();
     let timedOut = false;
@@ -306,7 +242,6 @@ export async function generateAiReview(
 
         const serverError = getFriendlyReviewHttpError(res.status, extracted, parsedErrorCode);
         return {
-          httpStatus: res.status,
           response: {
             success: false,
             message: serverError,
@@ -319,7 +254,6 @@ export async function generateAiReview(
       if (!rawText || !rawText.trim()) {
         const emptyMsg = 'Empty response received from review generation service. Please tap Try Again.';
         return {
-          httpStatus: res.status,
           response: {
             success: false,
             message: emptyMsg,
@@ -332,13 +266,11 @@ export async function generateAiReview(
       try {
         const parsed = JSON.parse(rawText);
         return {
-          httpStatus: res.status,
           response: normalizeGenerateReviewResponse(parsed),
         };
       } catch {
         const invalidMsg = 'Invalid response format from review generation service. Please tap Try Again.';
         return {
-          httpStatus: res.status,
           response: {
             success: false,
             message: invalidMsg,
@@ -351,7 +283,6 @@ export async function generateAiReview(
       if (timedOut) {
         const timeoutMsg = 'Review generation took too long to respond. Please check your connection and tap Try Again.';
         return {
-          httpStatus: 504,
           response: {
             success: false,
             message: timeoutMsg,
@@ -369,7 +300,6 @@ export async function generateAiReview(
         ? 'Unable to reach the review service. Please check your internet connection and tap Try Again.'
         : rawNet;
       return {
-        httpStatus: null,
         response: {
           success: false,
           message: netMsg,
@@ -385,21 +315,6 @@ export async function generateAiReview(
     }
   };
 
-  let attempt = 0;
-  let lastResult = await executeSingleAttempt();
-
-  while (
-    !lastResult.response.success &&
-    attempt < maxAutoRetries &&
-    !signal?.aborted &&
-    isClientRetryableReviewFailure(lastResult.httpStatus, lastResult.response.errorCode)
-  ) {
-    attempt++;
-    const baseDelay = lastResult.httpStatus === 429 ? 1100 : 600;
-    const jitterDelay = Math.round(baseDelay + Math.random() * 500);
-    await waitWithAbort(jitterDelay, signal);
-    lastResult = await executeSingleAttempt();
-  }
-
-  return lastResult.response;
+  const result = await executeSingleAttempt();
+  return result.response;
 }
