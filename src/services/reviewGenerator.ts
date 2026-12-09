@@ -21,7 +21,7 @@ export interface GenerateReviewOutput {
   success: boolean;
   review?: string;
   reviewText?: string;
-  source?: 'gemini' | 'smart_fallback';
+  source?: 'gemini' | 'smart_fallback' | 'cache';
   message?: string;
   error?: string;
   errorCode?: string;
@@ -40,6 +40,43 @@ export interface ReviewFailureDiagnostic {
   errorCategory: string;
   durationMs: number;
   retryCount: number;
+}
+
+/** Hard cap on generated review length (Google reviews are far shorter). */
+export const MAX_REVIEW_CHARS = 1200;
+
+/**
+ * Model IDs are configuration, not code. Defaults preserve current behavior;
+ * ops can switch models without a rebuild.
+ */
+const PRIMARY_MODEL = process.env.AI_PRIMARY_MODEL || 'gemini-3.1-flash-lite';
+const SECONDARY_MODEL = process.env.AI_SECONDARY_MODEL || 'gemini-4-hydrogen';
+
+/**
+ * Normalizes model output before it reaches a customer:
+ * strips markup/scripts, decodes a few entities, collapses whitespace and caps
+ * length at a word boundary. Pure and deterministic so it can be unit-tested.
+ */
+export function finalizeReviewText(raw: unknown, maxChars = MAX_REVIEW_CHARS): string {
+  let text = String(raw ?? '')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (text.length <= maxChars) return text;
+
+  const cut = text.slice(0, Math.max(1, maxChars));
+  const lastSpace = cut.lastIndexOf(' ');
+  text = (lastSpace > maxChars * 0.6 ? cut.slice(0, lastSpace) : cut).trim();
+  return text;
 }
 
 export function extractGeminiHttpStatus(err: any): number | null {
@@ -639,12 +676,19 @@ export async function generateReviewWithGemini(
 
   const targetLanguage: ReviewLanguage =
     normalizedLangInput === 'hinglish' ? 'hinglish' : 'en';
+  // Accept the admin-facing tone vocabulary ('friendly'/'concise') as aliases of
+  // the generator vocabulary ('warm'/'direct') so saved card presets work.
+  const TONE_ALIASES: Record<string, ReviewTone> = { friendly: 'warm', concise: 'direct' };
+  const resolvedToneInput = TONE_ALIASES[normalizedToneInput] || normalizedToneInput;
   const validTones: ReviewTone[] = ['casual', 'warm', 'professional', 'enthusiastic', 'direct'];
-  const targetTone: ReviewTone = validTones.includes(normalizedToneInput as ReviewTone)
-    ? (normalizedToneInput as ReviewTone)
+  const targetTone: ReviewTone = validTones.includes(resolvedToneInput as ReviewTone)
+    ? (resolvedToneInput as ReviewTone)
     : 'casual';
   const recentDrafts = Array.isArray(input.recentDrafts)
-    ? input.recentDrafts.filter((d): d is string => typeof d === 'string' && d.trim().length > 0).slice(0, 4)
+    ? input.recentDrafts
+        .filter((d): d is string => typeof d === 'string' && d.trim().length > 0)
+        .slice(0, 2)
+        .map((draft) => draft.slice(0, 500))
     : [];
 
   const toneDirective = getTonePromptDirective(targetTone);
@@ -659,7 +703,6 @@ export async function generateReviewWithGemini(
     'Open with a concise verdict on overall value and experience.',
   ];
   const chosenAngle = openingAngles[Math.floor(Math.random() * openingAngles.length)];
-  const randomSeed = Math.floor(Math.random() * 100000);
 
   let antiDuplicationDirective = '';
   if (recentDrafts.length > 0) {
@@ -724,11 +767,7 @@ ${
    - Word Count: 35 to 80 words (roughly 2 to 4 sentences).
    - Clean Output: Output ONLY the plain text of the review. No quotes, no markdown, no emojis, no introductory commentary.${antiDuplicationDirective}`;
 
-  const userPrompt = `Draft an authentic, natural ${ratingNum}-star ${targetTone} customer review in ${targetLanguage === 'hinglish' ? 'conversational Hinglish (Roman script)' : 'English'} for "${safeBusinessName}" (${safeCategory}).
-${safeDescription ? `Business Context: ${safeDescription}` : ''}
-${tagsList.length > 0 ? `Selected Highlights to include: ${tagsList.join(', ')}` : 'Selected Highlights: None (general experience review)'}
-${safeNotes ? `Customer Personal Detail: "${safeNotes}"` : ''}
-Random variation seed: ${randomSeed}.`;
+  const userPrompt = 'Write the requested review now using the system instructions.';
 
   const requestId =
     (typeof input.requestId === 'string' && input.requestId.trim()) ||
@@ -781,7 +820,7 @@ Random variation seed: ${randomSeed}.`;
     };
   }
 
-  let lastAttemptedModel = 'gemini-3.1-flash-lite';
+  let lastAttemptedModel = PRIMARY_MODEL;
   let retryCount = 0;
 
   try {
@@ -796,15 +835,13 @@ Random variation seed: ${randomSeed}.`;
 
     const TOTAL_BUDGET_MS = 24000;
     const getRemainingBudgetMs = () => TOTAL_BUDGET_MS - (Date.now() - startedAt);
-    const computeJitterDelay = (baseMs: number, spreadMs: number) =>
-      Math.round(baseMs + Math.random() * spreadMs);
-
     const callGeminiModel = async (modelName: string, timeoutMs: number): Promise<string> => {
       lastAttemptedModel = modelName;
       const config: Record<string, any> = {
         systemInstruction: systemPrompt,
+        maxOutputTokens: 256,
       };
-      if (modelName === 'gemini-4-hydrogen') {
+      if (modelName === SECONDARY_MODEL) {
         config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
       }
 
@@ -836,155 +873,33 @@ Random variation seed: ${randomSeed}.`;
     };
 
     const callWithResilience = async (fastOnly: boolean = false): Promise<string> => {
-      if (fastOnly) {
-        const remaining = getRemainingBudgetMs();
-        if (remaining < 3500) return '';
-        return await callGeminiModel('gemini-3.1-flash-lite', Math.min(7500, remaining));
-      }
+      const remaining = getRemainingBudgetMs();
+      if (remaining < 3500) return '';
 
-      // Round 1: Hedged dual-model race.
-      // Starts gemini-3.1-flash-lite immediately (1 API call on normal fast ~1.1-3.3s responses).
-      // If it fails transiently or exceeds 3.5s, hedges gemini-4-hydrogen in parallel; first valid text wins.
-      const raceHedged = (): Promise<string> =>
-        new Promise((resolve, reject) => {
-          let settled = false;
-          let hedgeStarted = false;
-          let completedCount = 0;
-          let totalLaunched = 1;
-          let lastError: any = null;
-          let hedgeTimer: ReturnType<typeof setTimeout> | undefined;
-
-          const cleanup = () => {
-            if (hedgeTimer !== undefined) {
-              clearTimeout(hedgeTimer);
-              hedgeTimer = undefined;
-            }
-          };
-
-          const finishSuccess = (text: string) => {
-            if (settled) return;
-            settled = true;
-            cleanup();
-            resolve(text);
-          };
-
-          const onAttemptError = (modelName: string, err: any) => {
-            completedCount++;
-            lastError = err;
-            const classified = classifyGeminiError(err);
-
-            if (!classified.transient) {
-              if (!settled) {
-                settled = true;
-                cleanup();
-                reject(err);
-              }
-              return;
-            }
-
-            if (!hedgeStarted && !settled) {
-              retryCount++;
-              startHedge();
-              return;
-            }
-
-            if (!settled && completedCount >= totalLaunched && hedgeStarted) {
-              settled = true;
-              cleanup();
-              reject(lastError);
-            }
-          };
-
-          const startHedge = () => {
-            if (hedgeStarted || settled) return;
-            hedgeStarted = true;
-            totalLaunched = 2;
-            cleanup();
-            callGeminiModel('gemini-4-hydrogen', 9500)
-              .then((text) => finishSuccess(text))
-              .catch((err) => onAttemptError('gemini-4-hydrogen', err));
-          };
-
-          hedgeTimer = setTimeout(startHedge, 3500);
-
-          callGeminiModel('gemini-3.1-flash-lite', 7500)
-            .then((text) => finishSuccess(text))
-            .catch((err) => onAttemptError('gemini-3.1-flash-lite', err));
-        });
-
-      let lastErr: any = null;
       try {
-        const text = await raceHedged();
-        if (text) return text;
+        return await callGeminiModel(PRIMARY_MODEL, Math.min(fastOnly ? 7500 : 10_000, remaining));
       } catch (err: any) {
-        lastErr = err;
         const classified = classifyGeminiError(err);
-        if (!classified.transient) {
-          throw err;
-        }
-      }
+        if (fastOnly || !classified.transient) throw err;
 
-      // Rounds 2-5: Bounded exponential backoff with jitter alternating models within the 24s budget.
-      // Step 5 only executes when earlier attempts failed quickly (e.g., fast 429/503 bursts) and >=5.5s remains.
-      const retrySchedule: Array<{
-        model: string;
-        baseDelayMs: number;
-        jitterMs: number;
-        maxTimeoutMs: number;
-        minBudgetRequiredMs: number;
-      }> = [
-        { model: 'gemini-3.1-flash-lite', baseDelayMs: 600, jitterMs: 500, maxTimeoutMs: 7000, minBudgetRequiredMs: 5000 },
-        { model: 'gemini-4-hydrogen', baseDelayMs: 1200, jitterMs: 800, maxTimeoutMs: 8500, minBudgetRequiredMs: 5000 },
-        { model: 'gemini-3.1-flash-lite', baseDelayMs: 2000, jitterMs: 1000, maxTimeoutMs: 7000, minBudgetRequiredMs: 4500 },
-        { model: 'gemini-4-hydrogen', baseDelayMs: 2600, jitterMs: 1200, maxTimeoutMs: 7500, minBudgetRequiredMs: 5500 },
-      ];
+        const remainingForFallback = getRemainingBudgetMs();
+        if (remainingForFallback < 3500) throw err;
 
-      for (const step of retrySchedule) {
-        const prevClass = classifyGeminiError(lastErr);
-        const delayMs =
-          prevClass.errorCategory === 'rate_limit'
-            ? computeJitterDelay(step.baseDelayMs * 1.6, step.jitterMs)
-            : computeJitterDelay(step.baseDelayMs, step.jitterMs);
-
-        const remainingBeforeDelay = getRemainingBudgetMs();
-        if (remainingBeforeDelay - delayMs < step.minBudgetRequiredMs) {
-          break;
-        }
-
-        await new Promise((r) => setTimeout(r, delayMs));
         retryCount++;
-
-        const remainingForCall = getRemainingBudgetMs();
-        if (remainingForCall < 3500) {
-          break;
-        }
-
-        try {
-          const text = await callGeminiModel(step.model, Math.min(step.maxTimeoutMs, remainingForCall - 250));
-          if (text) return text;
-        } catch (err: any) {
-          lastErr = err;
-          const classified = classifyGeminiError(err);
-          if (!classified.transient) {
-            throw err;
-          }
-        }
+        return callGeminiModel(SECONDARY_MODEL, Math.min(8500, remainingForFallback));
       }
-
-      if (lastErr) throw lastErr;
-      return '';
     };
 
-    let candidateReview = await callWithResilience(false);
+    let candidateReview = finalizeReviewText(await callWithResilience(false));
 
     // If a fresh variation was requested and came back too similar while we still have time budget, try one quick fast-model variation
-    if (candidateReview && recentDrafts.length > 0 && Date.now() - startedAt < 9000) {
+    if (candidateReview && retryCount === 0 && recentDrafts.length > 0 && Date.now() - startedAt < 9000) {
       const isTooSimilar = recentDrafts.some((draft) => computeTextSimilarity(candidateReview, draft) > 0.72);
       if (isTooSimilar) {
         try {
           const alt = await callWithResilience(true);
           if (alt) {
-            candidateReview = alt;
+            candidateReview = finalizeReviewText(alt);
           }
         } catch {
           // Keep the valid first candidate if quick variation retry fails

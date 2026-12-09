@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { generateQrPng, downloadCardPng } from '../utils/qr';
 import { getCardScanUrl } from '../utils/url';
+import { isSafeHttpUrl } from '../utils/safeUrl';
 
 interface NfcGeneratorViewProps {
   cards: CardRecord[];
@@ -82,6 +83,10 @@ export const NfcGeneratorView: React.FC<NfcGeneratorViewProps> = ({
     }
     if (!googleReviewUrl.trim()) {
       setError('Please paste the business Google Review URL.');
+      return;
+    }
+    if (!isSafeHttpUrl(googleReviewUrl)) {
+      setError('The Google Review URL must be a full https:// link (e.g. https://g.page/r/...).');
       return;
     }
 

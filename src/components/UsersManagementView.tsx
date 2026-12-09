@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useId } from 'react';
 import {
   Users,
   ShieldCheck,
@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { UserProfile, AdminUser } from '../types';
+import { useDialogA11y } from '../hooks/useDialogA11y';
 import { fetchUsers, deleteUser, authorizeUserAsAdmin, formatApiError } from '../utils/api';
 import { GoogleAuthModal } from './GoogleAuthModal';
 
@@ -42,6 +43,9 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
   const [userToDelete, setUserToDelete] = useState<UserProfile | null>(null);
   const [isDeletingUser, setIsDeletingUser] = useState<boolean>(false);
   const [updatingUserUid, setUpdatingUserUid] = useState<string | null>(null);
+
+  const deleteDialogTitleId = useId();
+  const deleteDialogRef = useDialogA11y(Boolean(userToDelete), () => setUserToDelete(null));
 
   const caller = {
     id: activeAdmin.id,
@@ -493,13 +497,19 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
       {/* Delete User Confirmation Modal */}
       {userToDelete && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-slate-200 space-y-4">
+          <div
+            ref={deleteDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={deleteDialogTitleId}
+            className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-slate-200 space-y-4"
+          >
             <div className="flex items-start gap-3">
               <div className="w-9 h-9 rounded-xl bg-red-50 border border-red-200 text-red-600 flex items-center justify-center shrink-0">
                 <Trash2 className="w-4 h-4" />
               </div>
               <div className="space-y-1">
-                <h3 className="text-sm font-bold text-slate-900">Remove User Account?</h3>
+                <h3 id={deleteDialogTitleId} className="text-sm font-bold text-slate-900">Remove User Account?</h3>
                 <p className="text-xs text-slate-600 leading-relaxed">
                   Are you sure you want to remove{' '}
                   <strong className="text-slate-900">{userToDelete.displayName}</strong>{' '}

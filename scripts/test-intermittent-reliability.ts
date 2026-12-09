@@ -18,6 +18,9 @@ import { classifyGeminiError, extractGeminiHttpStatus } from '../src/services/re
 import { generateAiReview } from '../src/utils/api';
 import { lookupCard } from '../src/utils/cardLookup';
 import type { GenerateReviewRequest } from '../src/types';
+import { requireLiveE2EConsent } from './guard';
+
+requireLiveE2EConsent('test-intermittent-reliability');
 
 const BASE = 'http://127.0.0.1:3000';
 let passed = 0;

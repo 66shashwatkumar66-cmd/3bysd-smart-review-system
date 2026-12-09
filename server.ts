@@ -1,6 +1,8 @@
 import express, { Request, Response, NextFunction } from 'express';
+import compression from 'compression';
 import path from 'path';
 import fs from 'fs';
+import { randomUUID } from 'crypto';
 import dotenv from 'dotenv';
 import { initializeApp, getApps } from 'firebase/app';
 import {
@@ -13,15 +15,39 @@ import {
   setDoc,
   increment,
 } from 'firebase/firestore';
-import { generateReviewWithGemini } from './src/services/reviewGenerator';
+import { generateReviewUnified, createConsoleUsageSink, type AiUsageEvent } from './src/services/aiReviewService';
 import {
   getSubscriptionStatus,
   isSubscriptionAccessible,
   validateSubscriptionDates,
 } from './src/utils/subscription';
+import { isSafeHttpUrl } from './src/utils/safeUrl';
+import { createLogger } from './server/observability/logger';
+import { incrementCounter, observeTiming, snapshotMetrics } from './server/observability/metrics';
+import { createRateLimiter } from './server/security/rateLimit';
+import { getAdminFirestore, getAdminAuth } from './server/integrations/adminFirestore';
+import { createScanRecorder } from './server/services/scanRecorder';
+import { createPublicRouter } from './server/http/publicRouter';
+import { createTokenVerifier } from './server/auth/tokenVerifier';
+import { evaluateReviewEntitlement } from './server/services/reviewEntitlement';
+import {
+  can,
+  isRole,
+  ownsCard,
+  resolveRole,
+  type Permission,
+  type Role,
+} from './server/security/permissions';
+import type {
+  CardRecord as SharedCardRecord,
+  AdminUser as SharedAdminUser,
+  UserProfile as SharedUserProfile,
+} from './src/types';
+import { FieldValue } from 'firebase-admin/firestore';
 
 dotenv.config();
 
+const logger = createLogger({ service: '3dbysd-server' });
 const MASTER_ADMIN_EMAIL = '66shashwatkumar66@gmail.com';
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -60,80 +86,172 @@ try {
   console.warn('[Server] Firestore client initialization warning:', err);
 }
 
-app.use(express.json({ limit: '5mb' }));
-app.use(express.urlencoded({ extended: true, limit: '5mb' }));
-app.use('/uploads', express.static(path.resolve(process.cwd(), 'public', 'uploads')));
+app.use(compression());
+app.use(express.json({ limit: '4mb' }));
+app.use(express.urlencoded({ extended: true, limit: '4mb' }));
 
-// Security & CORS headers
+// Correlation ID + request timing for every request (including static assets).
 app.use((req, res, next) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  const incoming = String(req.headers['x-request-id'] || '').trim();
+  const requestId = /^[a-zA-Z0-9._-]{8,128}$/.test(incoming) ? incoming : randomUUID();
+  res.locals.requestId = requestId;
+  res.setHeader('X-Request-Id', requestId);
+  const started = Date.now();
+  res.on('finish', () => {
+    const elapsed = Date.now() - started;
+    observeTiming('http.request', elapsed);
+    incrementCounter(`http.status.${res.statusCode}`);
+  });
+  next();
+});
+app.use(
+  '/uploads',
+  express.static(path.resolve(process.cwd(), 'public', 'uploads'), {
+    maxAge: '7d',
+    immutable: false,
+  })
+);
+
+// ---------------------------------------------------------------------------
+// Security headers + restrictive CORS.
+// The SPA always calls the API same-origin; cross-origin access is opt-in via
+// ALLOWED_ORIGINS so a stale token cannot be replayed from an arbitrary site.
+// ---------------------------------------------------------------------------
+const DEFAULT_ALLOWED_ORIGINS = ['https://3dbysd.in', 'https://www.3dbysd.in'];
+
+const ALLOWED_ORIGINS = new Set(
+  (process.env.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean)
+    .concat(DEFAULT_ALLOWED_ORIGINS)
+);
+
+// Behind Vercel/Cloud Run the real client IP arrives via X-Forwarded-For.
+app.set('trust proxy', 1);
+
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  const isLocalOrigin =
+    process.env.NODE_ENV !== 'production' &&
+    typeof origin === 'string' &&
+    /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
+
+  if (origin && (ALLOWED_ORIGINS.has(origin) || isLocalOrigin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+  }
+
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-id');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'Content-Type, Authorization, x-admin-id'
+  );
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  // Keep Firebase popup sign-in working while isolating the opener context.
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '');
+  if (req.secure || forwardedProto.split(',')[0].trim() === 'https') {
+    res.setHeader(
+      'Strict-Transport-Security',
+      'max-age=31536000; includeSubDomains'
+    );
+  }
+
+  // Report-only first: it never breaks the app but surfaces violations.
+  res.setHeader(
+    'Content-Security-Policy-Report-Only',
+    [
+      "default-src 'self'",
+      "img-src 'self' data: blob: https:",
+      "script-src 'self' 'unsafe-inline'",
+      "style-src 'self' 'unsafe-inline'",
+      "font-src 'self' data:",
+      "connect-src 'self' https: wss:",
+      "frame-ancestors 'self'",
+      "base-uri 'self'",
+      "form-action 'self' https://accounts.google.com",
+    ].join('; ')
+  );
+
+  // API responses can contain per-user data; never let a browser or proxy store them.
+  if (req.path.startsWith('/api/')) {
+    res.setHeader('Cache-Control', 'no-store');
+  }
+
   if (req.method === 'OPTIONS') {
     return res.status(204).end();
   }
   next();
 });
 
-export interface CardRecord {
-  id: string;
-  status: 'available' | 'assigned' | 'disabled';
-  businessName: string;
-  category: string;
-  googleReviewUrl: string;
-  notes: string;
-  aiReviewEnabled?: boolean;
-  customKeywords?: string[];
-  reviewTone?: 'enthusiastic' | 'friendly' | 'professional' | 'concise';
-  promptStarter?: string;
-  customHeadline?: string;
-  logoUrl?: string;
-  businessDescription?: string;
-  whatsapp?: string;
-  instagram?: string;
-  subscriptionStartDate?: string;
-  subscriptionEndDate?: string;
-  subscriptionStatus?: 'unconfigured' | 'upcoming' | 'active' | 'expired';
-  scansCount: number;
-  lastScannedAt?: string;
-  assignedToEmail?: string;
-  assignedToUid?: string;
-  assignedToName?: string;
-  createdAt: string;
-  updatedAt: string;
+// ---------------------------------------------------------------------------
+// In-memory fixed-window rate limiting.
+// Correct for a single instance. For multi-instance deployments replace the
+// Map with Redis/Upstash so limits are shared (see PROJECT_INTELLIGENCE_REPORT).
+// ---------------------------------------------------------------------------
+interface RateBucket {
+  count: number;
+  resetAt: number;
 }
 
-export interface AdminUser {
-  id: string;
-  email: string;
-  name: string;
-  role: 'master' | 'restricted';
-  assignedCardIds: string[];
-  permissions: {
-    canEditCards: boolean;
-    canToggleAi: boolean;
-    canExportCsv: boolean;
-    canCreateCards: boolean;
+const rateBuckets = new Map<string, RateBucket>();
+
+function pruneRateBuckets(now: number): void {
+  if (rateBuckets.size < 5000) return;
+  for (const [key, bucket] of rateBuckets) {
+    if (bucket.resetAt <= now) rateBuckets.delete(key);
+  }
+}
+
+function rateLimit(options: { windowMs: number; max: number; keyPrefix: string }) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const now = Date.now();
+    pruneRateBuckets(now);
+
+    const key = `${options.keyPrefix}:${req.ip || 'unknown'}`;
+    const bucket = rateBuckets.get(key);
+
+    if (!bucket || bucket.resetAt <= now) {
+      rateBuckets.set(key, { count: 1, resetAt: now + options.windowMs });
+      return next();
+    }
+
+    if (bucket.count >= options.max) {
+      res.setHeader(
+        'Retry-After',
+        String(Math.max(1, Math.ceil((bucket.resetAt - now) / 1000)))
+      );
+      return res.status(429).json({
+        success: false,
+        error: 'Too many requests. Please wait a moment and try again.',
+        message: 'Too many requests. Please wait a moment and try again.',
+        errorCode: 'RATE_LIMITED',
+      });
+    }
+
+    bucket.count += 1;
+    return next();
   };
-  createdAt: string;
-  updatedAt: string;
 }
 
-export interface UserProfile {
-  uid: string;
-  email: string;
-  displayName: string;
-  photoURL?: string;
-  provider: string;
-  role: 'master' | 'restricted' | 'member';
-  emailVerified: boolean;
-  lastLoginAt: string;
-  createdAt: string;
-  loginCount: number;
-  device?: string;
-  assignedCardIds?: string[];
-}
+const apiRateLimit = rateLimit({ windowMs: 60_000, max: 300, keyPrefix: 'api' });
+const aiRateLimit = rateLimit({ windowMs: 10 * 60_000, max: 30, keyPrefix: 'ai' });
+
+app.use('/api', apiRateLimit);
+
+// Canonical entity types live in src/types.ts so the server, public client and
+// admin UI cannot drift apart (DATA-04 / DEBT-02).
+export type CardRecord = SharedCardRecord;
+
+export type AdminUser = SharedAdminUser;
+
+export type UserProfile = SharedUserProfile;
 
 interface VerifiedAuthUser {
   uid: string;
@@ -144,62 +262,33 @@ interface VerifiedAuthUser {
 
 interface AuthenticatedRequest extends Request {
   authUser?: VerifiedAuthUser;
+  role?: Role;
 }
 
 /**
- * Verifies a Firebase Auth ID token against Google Identity Toolkit.
- * Never defaults to authorized if missing or invalid.
+ * Verifies a Firebase Auth ID token.
+ *
+ * Prefers the Admin SDK (local signature verification + revocation check) and
+ * falls back to Google Identity Toolkit for deployments without service
+ * account credentials. Never defaults to authorized if missing or invalid.
  */
+const tokenVerifier = createTokenVerifier({
+  masterEmail: MASTER_ADMIN_EMAIL,
+  get apiKey() {
+    return firebaseAppletConfig.apiKey || process.env.VITE_FIREBASE_API_KEY;
+  },
+  getAdminAuth: async () => {
+    const auth = await getAdminAuth();
+    return auth ? { verifyIdToken: (token, revoked) => auth.verifyIdToken(token, revoked) } : null;
+  },
+});
+
 async function verifyFirebaseIdToken(req: Request): Promise<VerifiedAuthUser | null> {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return null;
   }
-  const idToken = authHeader.slice(7).trim();
-  if (!idToken || idToken.length < 20) {
-    return null;
-  }
-
-  const apiKey = firebaseAppletConfig.apiKey || process.env.VITE_FIREBASE_API_KEY;
-  if (!apiKey) {
-    return null;
-  }
-
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
-    const resp = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken }),
-        signal: controller.signal,
-      }
-    );
-    clearTimeout(timer);
-
-    if (!resp.ok) {
-      return null;
-    }
-
-    const data: any = await resp.json();
-    const user = Array.isArray(data?.users) ? data.users[0] : null;
-    if (!user || !user.localId || !user.email) {
-      return null;
-    }
-
-    const cleanEmail = String(user.email).trim().toLowerCase();
-    const emailVerified = Boolean(user.emailVerified);
-    return {
-      uid: String(user.localId),
-      email: cleanEmail,
-      emailVerified,
-      isMaster: emailVerified && cleanEmail === MASTER_ADMIN_EMAIL,
-    };
-  } catch {
-    return null;
-  }
+  return tokenVerifier.verify(authHeader.slice(7));
 }
 
 async function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
@@ -214,23 +303,84 @@ async function requireAuth(req: AuthenticatedRequest, res: Response, next: NextF
   next();
 }
 
-async function requireMasterAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction) {
-  const verified = await verifyFirebaseIdToken(req);
-  if (!verified) {
-    return res.status(401).json({
-      success: false,
-      message: 'Authentication required. Please sign in with your verified Google account.',
-    });
+/**
+ * Reads the stored user profile used for role resolution. The Admin SDK is
+ * preferred; the legacy client SDK is a read-only fallback. Failures return
+ * null, which the caller treats as least privilege.
+ */
+async function fetchStoredUserProfile(uid: string): Promise<Partial<UserProfile> | null> {
+  if (!uid) return null;
+
+  const admin = await getAdminFirestore();
+  if (admin) {
+    try {
+      const snap = await admin.collection('users').doc(uid).get();
+      if (snap.exists) return snap.data() as Partial<UserProfile>;
+    } catch (err) {
+      logger.warn('admin_user_profile_read_failed', { error: err });
+    }
   }
-  if (!verified.isMaster) {
-    return res.status(403).json({
-      success: false,
-      message: 'Forbidden: Master Admin access is required for this operation.',
-    });
+
+  if (serverDb) {
+    try {
+      const snap = await getDoc(doc(serverDb, 'users', uid));
+      if (snap.exists()) return snap.data() as Partial<UserProfile>;
+    } catch (err) {
+      logger.warn('client_user_profile_read_failed', { error: err });
+    }
   }
-  req.authUser = verified;
-  next();
+
+  return null;
 }
+
+/**
+ * Resolves the effective role from the verified identity plus the stored
+ * profile. Revoked accounts and unreadable profiles degrade to `member`
+ * (least privilege) instead of falling back to elevated access.
+ */
+async function resolveEffectiveRole(authUser: VerifiedAuthUser): Promise<Role> {
+  if (authUser.isMaster) return 'master';
+
+  const profile = await fetchStoredUserProfile(authUser.uid);
+  if (!profile || profile.accessRevoked) return 'member';
+
+  return resolveRole({
+    email: authUser.email,
+    emailVerified: authUser.emailVerified,
+    storedRole: isRole(profile.role) ? profile.role : null,
+    masterEmail: MASTER_ADMIN_EMAIL,
+  });
+}
+
+/**
+ * Central authorization gate. Every privileged route declares the permission
+ * it needs instead of re-implementing role checks inline.
+ */
+function requirePermission(permission: Permission) {
+  return async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    const verified = await verifyFirebaseIdToken(req);
+    if (!verified) {
+      return res.status(401).json({
+        success: false,
+        message: 'Authentication required. Please sign in with your verified Google account.',
+      });
+    }
+
+    const role = await resolveEffectiveRole(verified);
+    if (!can(role, permission)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: you do not have permission to perform this operation.',
+      });
+    }
+
+    req.authUser = verified;
+    req.role = role;
+    next();
+  };
+}
+
+/** Master-only gate retained for operations with no lesser-privilege variant. */
 
 /**
  * Strips private owner/internal admin fields before returning a card to public endpoints.
@@ -273,6 +423,24 @@ async function fetchAuthoritativeCardServer(cardId: string): Promise<{
     return { card: null, source: 'none' };
   }
 
+  // Prefer the Admin SDK: it is not subject to Firestore rules, so the server
+  // keeps working even after public direct reads are locked down.
+  const admin = await getAdminFirestore();
+  if (admin) {
+    try {
+      const snap = await admin.collection('cards').doc(cleanId).get();
+      if (snap.exists) {
+        return {
+          card: { id: snap.id, ...(snap.data() as Omit<CardRecord, 'id'>) } as CardRecord,
+          source: 'firestore',
+        };
+      }
+      return { card: null, source: 'firestore' };
+    } catch (err) {
+      logger.warn('admin_card_lookup_failed', { error: err, cardId: cleanId });
+    }
+  }
+
   if (serverDb) {
     try {
       const snap = await getDoc(doc(serverDb, 'cards', cleanId));
@@ -309,19 +477,22 @@ async function recordServerDirectScan(card: CardRecord, source: 'qr' | 'nfc' | '
     });
 
     const logId = `scan_${card.id}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    // Shape must match firestore.rules isValidScanLogCreate:
+    // - `path` is forbidden; `route` is allowed
+    // - assignedToEmail / assignedToUid are required keys (may be empty strings)
     const logDoc: Record<string, any> = {
       id: logId,
       cardId: card.id,
       businessName: card.businessName || '',
       category: card.category || '',
+      assignedToEmail: (card.assignedToEmail || '').trim().toLowerCase(),
+      assignedToUid: (card.assignedToUid || '').trim(),
       scannedAt: now,
       source,
       outcome,
       subscriptionStatus: getSubscriptionStatus(card),
-      path: `/r/${card.id}`,
+      route: `/r/${card.id}`,
     };
-    if (card.assignedToEmail) logDoc.assignedToEmail = card.assignedToEmail.trim().toLowerCase();
-    if (card.assignedToUid) logDoc.assignedToUid = card.assignedToUid.trim();
 
     await setDoc(doc(serverDb, 'scan_logs', logId), logDoc);
   } catch (err) {
@@ -337,13 +508,35 @@ function ensureDataDir(): void {
   }
 }
 
+// Parse cache for the JSON mirror. cards.json alone is ~1.67 MB and is read on
+// nearly every card request, so re-parsing it per request blocks the event loop.
+// The cache is invalidated by (mtime, size) so external edits and writeJsonArray
+// updates are always picked up.
+interface JsonCacheEntry {
+  mtimeMs: number;
+  size: number;
+  items: unknown[];
+}
+
+const jsonArrayCache = new Map<string, JsonCacheEntry>();
+
 function readJsonArray<T>(filePath: string): T[] {
   try {
     ensureDataDir();
     if (!fs.existsSync(filePath)) return [];
+
+    const stat = fs.statSync(filePath);
+    const cached = jsonArrayCache.get(filePath);
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+      // Shallow copy so callers cannot mutate the shared cached array.
+      return cached.items.slice() as T[];
+    }
+
     const data = fs.readFileSync(filePath, 'utf-8');
     const parsed = JSON.parse(data);
-    return Array.isArray(parsed) ? (parsed as T[]) : [];
+    const items = Array.isArray(parsed) ? parsed : [];
+    jsonArrayCache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, items });
+    return items.slice() as T[];
   } catch (err) {
     console.error(`Error reading ${path.basename(filePath)}:`, err);
     return [];
@@ -354,6 +547,8 @@ function writeJsonArray<T>(filePath: string, items: T[]): void {
   try {
     ensureDataDir();
     fs.writeFileSync(filePath, JSON.stringify(items, null, 2), 'utf-8');
+    // Invalidate rather than trust the new in-memory shape.
+    jsonArrayCache.delete(filePath);
   } catch (err) {
     console.error(`Error writing ${path.basename(filePath)}:`, err);
   }
@@ -384,24 +579,139 @@ function writeAds(ads: any[]): void {
   writeJsonArray(ADS_FILE, ads);
 }
 
+// ================= Public Customer API (server-authoritative) =================
+
+async function listAllAdsServer(): Promise<any[]> {
+  const admin = await getAdminFirestore();
+  if (admin) {
+    try {
+      const snap = await admin.collection('ads').get();
+      return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    } catch (err) {
+      logger.warn('admin_ads_read_failed', { error: err });
+    }
+  }
+  if (serverDb) {
+    try {
+      const snap = await getDocs(collection(serverDb, 'ads'));
+      const ads: any[] = [];
+      snap.forEach((d) => ads.push({ id: d.id, ...d.data() }));
+      return ads;
+    } catch {
+      return readAds();
+    }
+  }
+  return readAds();
+}
+
+async function recordAdMetricServer(id: string, metric: 'impression' | 'click'): Promise<boolean> {
+  const field = metric === 'impression' ? 'impressions' : 'clicks';
+  const admin = await getAdminFirestore();
+  if (admin) {
+    try {
+      await admin.collection('ads').doc(id).update({ [field]: FieldValue.increment(1) });
+      incrementCounter(`ads.${metric}`);
+      return true;
+    } catch (err) {
+      logger.warn('admin_ad_metric_failed', { error: err, adId: id, metric });
+      return false;
+    }
+  }
+  if (serverDb) {
+    try {
+      await updateDoc(doc(serverDb, 'ads', id), { [field]: increment(1) });
+      incrementCounter(`ads.${metric}`);
+      return true;
+    } catch (err) {
+      logger.warn('client_ad_metric_failed', { error: err, adId: id, metric });
+    }
+  }
+  return false;
+}
+
+const publicScanRecorder = createScanRecorder({
+  getAdminDb: getAdminFirestore,
+  clientDb: serverDb,
+  logger,
+});
+
+const publicRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 120,
+  keyPrefix: 'public',
+});
+
+app.use(
+  '/api/public',
+  publicRateLimiter.middleware,
+  createPublicRouter({
+    getCard: async (id) => {
+      const { card } = await fetchAuthoritativeCardServer(id);
+      return { card };
+    },
+    getSubscription: (card) => isSubscriptionAccessible(card),
+    sanitizeCard: (card) => sanitizePublicCard(card),
+    recordScan: (input) => publicScanRecorder.record(input),
+    listAds: () => listAllAdsServer(),
+    recordAdMetric: (id, metric) => recordAdMetricServer(id, metric),
+    logger,
+  })
+);
+
+const aiUsageSink = {
+  async record(event: AiUsageEvent): Promise<void> {
+    incrementCounter('ai.requests');
+    incrementCounter(`ai.${event.status}`);
+    observeTiming('ai.request', event.durationMs);
+    const record = {
+      ...event,
+      createdAt: new Date().toISOString(),
+    };
+    const admin = await getAdminFirestore();
+    if (admin) {
+      await admin
+        .collection('ai_usage')
+        .doc(event.requestId)
+        .set(record, { merge: true })
+        .catch((err) => logger.warn('ai_usage_write_failed', { error: err }));
+    } else if (serverDb) {
+      await setDoc(doc(serverDb, 'ai_usage', event.requestId), record, { merge: true }).catch((err) =>
+        logger.warn('ai_usage_write_failed', { error: err })
+      );
+    } else {
+      createConsoleUsageSink().record(event);
+    }
+  },
+};
+
 // ================= Health Check =================
 
 app.get('/api/health', (_req: Request, res: Response) => {
+  // Deliberately minimal: no dependency/secret/config disclosure to anonymous
+  // callers. Detailed operational state is exposed only via /api/metrics.
   res.json({
     success: true,
     status: 'ok',
-    database: serverDb ? 'firestore' : 'local_fallback',
-    aiConfigured: Boolean(process.env.GEMINI_API_KEY),
     timestamp: new Date().toISOString(),
   });
 });
 
+// Master-only operational metrics. Public health stays intentionally small.
+app.get('/api/metrics', requirePermission('system:metrics'), (_req: AuthenticatedRequest, res: Response) => {
+  res.json({ success: true, metrics: snapshotMetrics() });
+});
+
 // ================= Cards REST API =================
 
-// Master Admin only: Get all cached cards
-app.get('/api/cards', requireMasterAdmin, (_req: AuthenticatedRequest, res: Response) => {
+// Master Admin: all cards. Restricted admins: only their assigned cards.
+// Members hold no card permission and are rejected by the middleware.
+app.get('/api/cards', requirePermission('cards:read_own'), (req: AuthenticatedRequest, res: Response) => {
   const cards = readCards();
-  res.json({ success: true, cards });
+  if (can(req.role || 'member', 'cards:read_all')) {
+    return res.json({ success: true, cards });
+  }
+  const mine = cards.filter((card) => ownsCard(req.authUser || {}, card));
+  res.json({ success: true, cards: mine });
 });
 
 // Public endpoint: Get single card by ID from LIVE Cloud Firestore (sanitized, no admin PII)
@@ -414,8 +724,10 @@ app.get('/api/cards/:id', async (req: Request, res: Response) => {
   }
 
   const subCheck = isSubscriptionAccessible(card);
+  const entitled = card.status === 'assigned' && subCheck.accessible;
   const publicCard = sanitizePublicCard({
     ...card,
+    googleReviewUrl: entitled ? card.googleReviewUrl : '',
     subscriptionStatus: subCheck.status,
   });
 
@@ -436,7 +748,7 @@ app.get('/api/cards/:id', async (req: Request, res: Response) => {
   return res.json({
     success: true,
     card: publicCard,
-    subscriptionAccessible: card.status !== 'disabled' && subCheck.accessible,
+    subscriptionAccessible: entitled,
     subscriptionStatus: subCheck.status,
     subscriptionMessage:
       card.status === 'disabled'
@@ -446,7 +758,7 @@ app.get('/api/cards/:id', async (req: Request, res: Response) => {
 });
 
 // Master Admin only: Create batch cards
-app.post('/api/cards/batch', requireMasterAdmin, (req: AuthenticatedRequest, res: Response) => {
+app.post('/api/cards/batch', requirePermission('cards:create'), (req: AuthenticatedRequest, res: Response) => {
   try {
     const { count = 1, startNumber = 1, paddingDigits = 4, prefix = '' } = req.body;
     const cards = readCards();
@@ -516,6 +828,17 @@ app.put('/api/cards/:id/assign', requireAuth, async (req: AuthenticatedRequest, 
 
     const cards = readCards();
     let index = cards.findIndex((c) => c.id.toLowerCase() === id.toLowerCase());
+
+    if (
+      googleReviewUrl !== undefined &&
+      String(googleReviewUrl).trim() &&
+      !isSafeHttpUrl(String(googleReviewUrl))
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Google Review URL must be a valid absolute http(s) link.',
+      });
+    }
 
     if (index === -1) {
       if (!authUser.isMaster) {
@@ -796,7 +1119,7 @@ app.delete('/api/upload-logo', requireAuth, (req: AuthenticatedRequest, res: Res
 });
 
 // Master Admin only: Bulk update card statuses
-app.put('/api/cards/bulk-status', requireMasterAdmin, (req: AuthenticatedRequest, res: Response) => {
+app.put('/api/cards/bulk-status', requirePermission('cards:write_all'), (req: AuthenticatedRequest, res: Response) => {
   try {
     const { ids, status } = req.body;
     if (!Array.isArray(ids) || !ids.length || !['available', 'assigned', 'disabled'].includes(status)) {
@@ -823,7 +1146,7 @@ app.put('/api/cards/bulk-status', requireMasterAdmin, (req: AuthenticatedRequest
 });
 
 // Master Admin only: Delete card
-app.delete('/api/cards/:id', requireMasterAdmin, (req: AuthenticatedRequest, res: Response) => {
+app.delete('/api/cards/:id', requirePermission('cards:delete'), (req: AuthenticatedRequest, res: Response) => {
   try {
     const { id } = req.params;
     const cards = readCards();
@@ -842,11 +1165,11 @@ app.delete('/api/cards/:id', requireMasterAdmin, (req: AuthenticatedRequest, res
 
 // ================= Admin Management REST API (Master Admin Only) =================
 
-app.get('/api/admins', requireMasterAdmin, (_req: AuthenticatedRequest, res: Response) => {
+app.get('/api/admins', requirePermission('admins:manage'), (_req: AuthenticatedRequest, res: Response) => {
   res.json({ success: true, admins: readAdmins() });
 });
 
-app.post('/api/admins', requireMasterAdmin, (req: AuthenticatedRequest, res: Response) => {
+app.post('/api/admins', requirePermission('admins:manage'), (req: AuthenticatedRequest, res: Response) => {
   try {
     const { email, name, role = 'restricted', assignedCardIds = [], permissions } = req.body;
     if (!email || !name) {
@@ -884,7 +1207,7 @@ app.post('/api/admins', requireMasterAdmin, (req: AuthenticatedRequest, res: Res
   }
 });
 
-app.put('/api/admins/:id', requireMasterAdmin, (req: AuthenticatedRequest, res: Response) => {
+app.put('/api/admins/:id', requirePermission('admins:manage'), (req: AuthenticatedRequest, res: Response) => {
   try {
     const { id } = req.params;
     const { name, role, assignedCardIds, permissions } = req.body;
@@ -911,7 +1234,7 @@ app.put('/api/admins/:id', requireMasterAdmin, (req: AuthenticatedRequest, res: 
   }
 });
 
-app.delete('/api/admins/:id', requireMasterAdmin, (req: AuthenticatedRequest, res: Response) => {
+app.delete('/api/admins/:id', requirePermission('admins:manage'), (req: AuthenticatedRequest, res: Response) => {
   try {
     const { id } = req.params;
     const admins = readAdmins();
@@ -932,7 +1255,7 @@ app.delete('/api/admins/:id', requireMasterAdmin, (req: AuthenticatedRequest, re
 
 // ================= User Profiles REST API (Master Admin Only) =================
 
-app.get('/api/users', requireMasterAdmin, (_req: AuthenticatedRequest, res: Response) => {
+app.get('/api/users', requirePermission('users:manage'), (_req: AuthenticatedRequest, res: Response) => {
   res.json({ success: true, users: readUsers() });
 });
 
@@ -998,7 +1321,7 @@ app.post('/api/users', requireAuth, (req: AuthenticatedRequest, res: Response) =
   }
 });
 
-app.delete('/api/users/:uid', requireMasterAdmin, (req: AuthenticatedRequest, res: Response) => {
+app.delete('/api/users/:uid', requirePermission('users:manage'), (req: AuthenticatedRequest, res: Response) => {
   try {
     const { uid } = req.params;
     const users = readUsers();
@@ -1018,9 +1341,19 @@ app.delete('/api/users/:uid', requireMasterAdmin, (req: AuthenticatedRequest, re
 
 // ================= AI Review Generation Route (Live Firestore Validated + Gemini 4) =================
 
-app.post('/api/generate-review', async (req: Request, res: Response) => {
+app.post('/api/generate-review', aiRateLimit, async (req: Request, res: Response) => {
   try {
     const { cardId, aiReviewEnabled, language, tone } = req.body || {};
+
+    const cleanCardId = typeof cardId === 'string' ? cardId.trim() : '';
+    if (!cleanCardId || !/^[a-zA-Z0-9_-]{1,32}$/.test(cleanCardId)) {
+      return res.status(400).json({
+        success: false,
+        error: 'A valid card ID is required to generate a review.',
+        message: 'A valid card ID is required to generate a review.',
+        errorCode: 'CARD_ID_REQUIRED',
+      });
+    }
 
     if (aiReviewEnabled === false) {
       return res.status(403).json({
@@ -1038,38 +1371,20 @@ app.post('/api/generate-review', async (req: Request, res: Response) => {
       });
     }
 
-    const enrichedPayload = { ...req.body };
+    const enrichedPayload = { ...req.body, cardId: cleanCardId };
 
-    if (cardId) {
+    if (cleanCardId) {
       try {
-        const { card: targetCard } = await fetchAuthoritativeCardServer(String(cardId));
+        const { card: targetCard } = await fetchAuthoritativeCardServer(cleanCardId);
         if (targetCard) {
-          if (targetCard.status === 'disabled') {
-            return res.status(403).json({
+          const entitlement = evaluateReviewEntitlement(targetCard);
+          if (!entitlement.allowed) {
+            return res.status(entitlement.httpStatus).json({
               success: false,
-              error: 'This QR stand is currently disabled. Please contact the business for assistance.',
-              message: 'This QR stand is currently disabled. Please contact the business for assistance.',
-              errorCode: 'CARD_DISABLED',
-            });
-          }
-
-          const subCheck = isSubscriptionAccessible(targetCard);
-          if (!subCheck.accessible) {
-            return res.status(403).json({
-              success: false,
-              error: subCheck.customerMessage || 'This QR subscription is not active.',
-              message: subCheck.customerMessage || 'This QR subscription is not active.',
-              subscriptionStatus: subCheck.status,
-              errorCode: 'SUBSCRIPTION_INACTIVE',
-            });
-          }
-
-          if (targetCard.aiReviewEnabled === false) {
-            return res.status(403).json({
-              success: false,
-              error: 'AI Review Assistant is disabled for this card configuration.',
-              message: 'AI Review Assistant is disabled for this card configuration.',
-              errorCode: 'AI_DISABLED',
+              error: entitlement.message,
+              message: entitlement.message,
+              subscriptionStatus: entitlement.subscriptionStatus,
+              errorCode: entitlement.errorCode,
             });
           }
 
@@ -1084,17 +1399,27 @@ app.post('/api/generate-review', async (req: Request, res: Response) => {
             enrichedPayload.businessDescription =
               targetCard.businessDescription || targetCard.promptStarter || undefined;
           }
+        } else {
+          return res.status(404).json({
+            success: false,
+            error: 'This review stand could not be found. Please scan the QR code again.',
+            message: 'This review stand could not be found. Please scan the QR code again.',
+            errorCode: 'CARD_NOT_FOUND',
+          });
         }
       } catch (lookupErr: any) {
         console.warn(
-          `[Server] Non-fatal card enrichment notice for ${cardId}:`,
+          `[Server] Non-fatal card enrichment notice for ${cleanCardId}:`,
           lookupErr?.message || lookupErr
         );
       }
     }
 
     const requestId = `exp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-    const result = await generateReviewWithGemini({ ...enrichedPayload, requestId });
+    const result = await generateReviewUnified(
+      { ...enrichedPayload, requestId },
+      { usageSink: aiUsageSink }
+    );
     if (!result.success) {
       let statusCode = 502;
       if (
@@ -1148,7 +1473,14 @@ app.post('/api/generate-review', async (req: Request, res: Response) => {
 
 app.get('/api/ads', async (req: Request, res: Response) => {
   try {
-    const isPublic = req.query.public === 'true';
+    const requestedPublic = req.query.public === 'true';
+    // Only a verified Master Admin may see paused/scheduled campaigns.
+    let includeAll = false;
+    if (req.headers.authorization) {
+      const verified = await verifyFirebaseIdToken(req);
+      includeAll = Boolean(verified?.isMaster);
+    }
+
     let ads: any[] = [];
 
     if (serverDb) {
@@ -1162,7 +1494,7 @@ app.get('/api/ads', async (req: Request, res: Response) => {
       ads = readAds();
     }
 
-    if (isPublic) {
+    if (requestedPublic || !includeAll) {
       const now = Date.now();
       const eligible = ads
         .filter((ad) => {
@@ -1188,7 +1520,7 @@ app.get('/api/ads', async (req: Request, res: Response) => {
   }
 });
 
-app.post('/api/ads', requireMasterAdmin, (req: AuthenticatedRequest, res: Response) => {
+app.post('/api/ads', requirePermission('ads:manage'), (req: AuthenticatedRequest, res: Response) => {
   try {
     const {
       id,
@@ -1251,7 +1583,7 @@ app.post('/api/ads', requireMasterAdmin, (req: AuthenticatedRequest, res: Respon
   }
 });
 
-app.delete('/api/ads/:id', requireMasterAdmin, (req: AuthenticatedRequest, res: Response) => {
+app.delete('/api/ads/:id', requirePermission('ads:manage'), (req: AuthenticatedRequest, res: Response) => {
   try {
     const { id } = req.params;
     const ads = readAds();
@@ -1304,16 +1636,21 @@ async function handleDirectRedirectIfAllowed(
   }
 
   const subCheck = isSubscriptionAccessible(card);
-  const isAllowed = card.status === 'assigned' && subCheck.accessible && Boolean(card.googleReviewUrl);
+  const isAllowed =
+    card.status === 'assigned' &&
+    subCheck.accessible &&
+    Boolean(card.googleReviewUrl) &&
+    isSafeHttpUrl(card.googleReviewUrl);
 
   if (!isAllowed) {
-    // Do NOT redirect expired, upcoming, disabled, or unassigned cards — let SPA display proper restriction screen
+    // Do NOT redirect expired, upcoming, disabled, unassigned cards or unsafe
+    // URL schemes — let the SPA display the proper restriction screen.
     return false;
   }
 
   // Record direct redirect scan in live Cloud Firestore before redirecting
   await recordServerDirectScan(card, 'direct', 'allowed');
-  res.redirect(302, card.googleReviewUrl);
+  res.redirect(302, String(card.googleReviewUrl).trim());
   return true;
 }
 
@@ -1358,18 +1695,45 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distPath));
+    // Hashed assets are immutable; the HTML shell must always revalidate.
+    app.use(
+      express.static(distPath, {
+        index: false,
+        setHeaders: (res, filePath) => {
+          if (/[\\/](assets|fonts)[\\/]/.test(filePath)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (filePath.endsWith('index.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get('*', (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    logger.info('server_started', { port: PORT, nodeEnv: process.env.NODE_ENV || 'development' });
     console.log(`3DBYSD Smart Reviews server running on http://0.0.0.0:${PORT}`);
   });
+
+  const shutdown = (signal: string) => {
+    logger.info('server_shutdown', { signal });
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(1), 10_000).unref();
+  };
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+export { app };
+
+if (process.env.NODE_ENV !== 'test') {
+  startServer().catch((err) => {
+    logger.error('server_start_failed', { error: err });
+    console.error('Failed to start server:', err);
+    process.exit(1);
+  });
+}

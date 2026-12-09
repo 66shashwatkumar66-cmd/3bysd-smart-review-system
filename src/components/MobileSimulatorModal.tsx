@@ -3,6 +3,7 @@ import { CardRecord } from '../types';
 import { CustomerReviewView } from './CustomerReviewView';
 import { X, ExternalLink, Smartphone } from 'lucide-react';
 import { getCardScanUrl } from '../utils/url';
+import { useDialogA11y } from '../hooks/useDialogA11y';
 
 interface MobileSimulatorModalProps {
   cards: CardRecord[];
@@ -16,6 +17,8 @@ export const MobileSimulatorModal: React.FC<MobileSimulatorModalProps> = ({
   onClose,
 }) => {
   const cardSelectId = useId();
+  const dialogTitleId = useId();
+  const dialogRef = useDialogA11y(true, onClose);
   const [selectedCardId, setSelectedCardId] = useState<string>(() => {
     if (initialCardId && cards.some((c) => c.id === initialCardId)) {
       return initialCardId;
@@ -28,12 +31,19 @@ export const MobileSimulatorModal: React.FC<MobileSimulatorModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-900/70 backdrop-blur-xs">
-      <div className="relative w-full max-w-2xl bg-white rounded-2xl sm:rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[95vh]">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={dialogTitleId}
+        tabIndex={-1}
+        className="relative w-full max-w-2xl bg-white rounded-2xl sm:rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[95vh]"
+      >
         {/* Simulator Control Header */}
         <div className="px-4 sm:px-6 py-3 bg-slate-900 text-white flex items-center justify-between border-b border-slate-800 shrink-0">
           <div className="flex items-center gap-2">
             <Smartphone className="w-4 h-4 text-amber-400" />
-            <span className="text-xs sm:text-sm font-bold">Mobile Device Simulator</span>
+            <span id={dialogTitleId} className="text-xs sm:text-sm font-bold">Mobile Device Simulator</span>
           </div>
 
           <div className="flex items-center gap-2">
@@ -72,6 +82,7 @@ export const MobileSimulatorModal: React.FC<MobileSimulatorModalProps> = ({
             {/* Close */}
             <button
               onClick={onClose}
+              aria-label="Close dialog"
               className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
             >
               <X className="w-4 h-4" />

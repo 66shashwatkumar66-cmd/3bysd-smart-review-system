@@ -141,7 +141,7 @@ service cloud.firestore {
       let expectedUid = ('assignedToUid' in cardData && cardData.assignedToUid is string) ? cardData.assignedToUid : '';
       return isValidId(logId)
         && data.keys().hasOnly([
-          'id', 'cardId', 'businessName', 'category',
+          'id', 'cardId', 'eventId', 'businessName', 'category',
           'assignedToEmail', 'assignedToUid',
           'source', 'outcome', 'subscriptionStatus',
           'route', 'userAgent', 'scannedAt'
@@ -149,6 +149,7 @@ service cloud.firestore {
         && data.keys().hasAll(['id', 'cardId', 'source', 'outcome', 'scannedAt', 'assignedToEmail', 'assignedToUid'])
         && data.id == logId
         && isValidId(data.cardId)
+        && (!('eventId' in data) || (data.eventId is string && data.eventId.size() >= 8 && data.eventId.size() <= 128 && data.eventId.matches('^[a-zA-Z0-9_-]+$')))
         && exists(cardPath)
         && data.assignedToEmail is string
         && data.assignedToEmail == expectedEmail
@@ -182,7 +183,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'uid', 'email', 'displayName', 'photoURL', 'provider', 'role',
           'emailVerified', 'lastLoginAt', 'createdAt', 'loginCount',
-          'device', 'assignedCardIds'
+          'device', 'assignedCardIds', 'accessRevoked', 'revokedAt'
         ])
         && data.uid == userId
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
@@ -195,7 +196,9 @@ service cloud.firestore {
         && isOptionalString(data, 'createdAt', 64)
         && isOptionalNumber(data, 'loginCount')
         && isOptionalString(data, 'device', 200)
-        && isOptionalList(data, 'assignedCardIds', 500);
+        && isOptionalList(data, 'assignedCardIds', 500)
+        && isOptionalBool(data, 'accessRevoked')
+        && isOptionalString(data, 'revokedAt', 64);
     }
 
     function isValidAdData(data, adId) {

@@ -1,4 +1,3 @@
-import { initializeApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
@@ -9,47 +8,19 @@ import {
   User,
   onAuthStateChanged,
 } from 'firebase/auth';
-import {
-  getFirestore,
-  doc,
-  getDocFromServer,
-  collection,
-  getDocs,
-  setDoc,
-  deleteDoc,
-  onSnapshot,
-  query,
-} from 'firebase/firestore';
-import firebaseConfig from '../firebase-applet-config.json';
+import { doc, getDocFromServer } from 'firebase/firestore';
+import { app, db, firebaseConfig, OperationType } from './firebaseCore';
 
-const app = initializeApp(firebaseConfig);
+// Admin/authentication surface. Only imported by admin screens and the API
+// layer, never by the public customer review route.
+export { app, db, firebaseConfig, OperationType };
 
-let firestoreInstance;
-try {
-  firestoreInstance = firebaseConfig.firestoreDatabaseId
-    ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
-    : getFirestore(app);
-} catch {
-  firestoreInstance = getFirestore(app);
-}
-
-export { firebaseConfig };
-export const db = firestoreInstance;
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({
   prompt: 'select_account',
 });
 export { signInWithRedirect, getRedirectResult };
-
-export enum OperationType {
-  CREATE = 'create',
-  UPDATE = 'update',
-  DELETE = 'delete',
-  LIST = 'list',
-  GET = 'get',
-  WRITE = 'write',
-}
 
 export interface FirestoreErrorInfo {
   error: string;

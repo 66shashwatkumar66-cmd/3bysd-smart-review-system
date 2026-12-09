@@ -33,6 +33,7 @@ import { bulkUpdateCardsStatus } from '../utils/api';
 import { getCardScanUrl } from '../utils/url';
 import { getSubscriptionStatus, formatDisplayDate } from '../utils/subscription';
 import { SubscriptionStatus } from '../types';
+import { useDialogA11y } from '../hooks/useDialogA11y';
 
 interface CardsTableProps {
   cards: CardRecord[];
@@ -62,6 +63,8 @@ export const CardsTable: React.FC<CardsTableProps> = ({
   onViewLogs,
 }) => {
   const searchInputId = useId();
+  const deleteDialogTitleId = useId();
+  const nfcDialogTitleId = useId();
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'assigned' | 'available' | 'disabled'>('all');
   const [subscriptionFilter, setSubscriptionFilter] = useState<'all' | SubscriptionStatus>('all');
@@ -72,6 +75,9 @@ export const CardsTable: React.FC<CardsTableProps> = ({
   const [selectedNfcCard, setSelectedNfcCard] = useState<CardRecord | null>(null);
   const [nfcWriteStatus, setNfcWriteStatus] = useState<string>('');
   const [nfcCopied, setNfcCopied] = useState<boolean>(false);
+
+  const deleteDialogRef = useDialogA11y(Boolean(cardToDelete), () => setCardToDelete(null));
+  const nfcDialogRef = useDialogA11y(Boolean(selectedNfcCard), () => setSelectedNfcCard(null));
 
   // Bulk actions selection state
   const [selectedCardIds, setSelectedCardIds] = useState<string[]>([]);
@@ -1335,12 +1341,18 @@ export const CardsTable: React.FC<CardsTableProps> = ({
       {/* In-App Delete Confirmation Modal */}
       {cardToDelete && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl max-w-sm w-full p-6 shadow-xl border border-slate-200 space-y-4">
+          <div
+            ref={deleteDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={deleteDialogTitleId}
+            className="bg-white rounded-2xl max-w-sm w-full p-6 shadow-xl border border-slate-200 space-y-4"
+          >
             <div className="w-12 h-12 rounded-2xl bg-red-50 text-[#EA4335] flex items-center justify-center mx-auto border border-red-100">
               <Trash2 className="w-6 h-6" />
             </div>
             <div className="text-center">
-              <h3 className="text-sm font-bold text-slate-900">
+              <h3 id={deleteDialogTitleId} className="text-sm font-bold text-slate-900">
                 Delete Card #{cardToDelete.id}?
               </h3>
               <p className="text-xs text-slate-500 mt-1">
@@ -1375,7 +1387,13 @@ export const CardsTable: React.FC<CardsTableProps> = ({
       {/* NFC Hardware & Tag Programming Modal */}
       {selectedNfcCard && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4 animate-in fade-in zoom-in-95">
+          <div
+            ref={nfcDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={nfcDialogTitleId}
+            className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4 animate-in fade-in zoom-in-95"
+          >
             {/* Modal Header */}
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <div className="flex items-center gap-2.5">
@@ -1383,7 +1401,7 @@ export const CardsTable: React.FC<CardsTableProps> = ({
                   <Radio className="w-5 h-5 animate-pulse" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">
+                  <h3 id={nfcDialogTitleId} className="text-sm font-bold text-slate-900">
                     NFC Hardware Tools · Card #{selectedNfcCard.id}
                   </h3>
                   <p className="text-[11px] text-slate-500">
@@ -1396,6 +1414,7 @@ export const CardsTable: React.FC<CardsTableProps> = ({
                 onClick={() => setSelectedNfcCard(null)}
                 className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 cursor-pointer"
                 title="Close"
+                aria-label="Close dialog"
               >
                 <X className="w-4 h-4" />
               </button>

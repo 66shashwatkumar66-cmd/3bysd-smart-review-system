@@ -133,9 +133,7 @@ export async function runFirebaseDiagnostics(): Promise<FirebaseDiagnosticReport
   // 5. Backend API reachability check (Express full-stack vs Static/Firestore-only host)
   let backendApiReachable = false;
   try {
-    const res = await fetch(
-      `/api/auth/session-status?email=${encodeURIComponent(signedInEmail || PRIMARY_MASTER_EMAIL)}`
-    );
+    const res = await fetch('/api/health');
     const ct = (res.headers.get('content-type') || '').toLowerCase();
     if (res.ok && ct.includes('application/json')) {
       backendApiReachable = true;
@@ -152,12 +150,12 @@ export async function runFirebaseDiagnostics(): Promise<FirebaseDiagnosticReport
   const firestoreInitialized = Boolean(db && firebaseConfig.firestoreDatabaseId);
 
   try {
-    const probeRef = signedInEmail
-      ? doc(db, 'admins', signedInEmail)
+    const probeRef = signedInUid
+      ? doc(db, 'users', signedInUid)
       : doc(db, 'test', 'connection');
     await getDocFromServer(probeRef);
     firestoreConnected = true;
-    if (signedInEmail) {
+    if (signedInUid) {
       adminRegistryReadable = true;
     }
   } catch (err: any) {
@@ -165,9 +163,9 @@ export async function runFirebaseDiagnostics(): Promise<FirebaseDiagnosticReport
     firestoreError = msg;
     if (msg.includes('Missing or insufficient permissions') || msg.includes('permission-denied')) {
       firestoreConnected = true;
-      if (signedInEmail) {
+      if (signedInUid) {
         adminRegistryReadable = false;
-        issues.push(`Firestore denied read on admins/${signedInEmail}: ${msg}`);
+        issues.push(`Firestore denied read on users/${signedInUid}: ${msg}`);
         recommendations.push('Verify Firestore security rules are deployed and your Google email is verified.');
       } else {
         firestoreError = undefined;

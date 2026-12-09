@@ -15,6 +15,9 @@ import { lookupCard } from '../src/utils/cardLookup';
 import { computeTextSimilarity } from '../src/services/reviewGenerator';
 import { CustomerReviewView } from '../src/components/CustomerReviewView';
 import type { CardRecord, ReviewLanguage, ReviewTone } from '../src/types';
+import { requireLiveE2EConsent } from './guard';
+
+requireLiveE2EConsent('test-ai-review-e2e');
 
 const BASE = 'http://127.0.0.1:3000';
 let passed = 0;

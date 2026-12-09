@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { FirebaseCloudPanel } from './FirebaseCloudPanel';
 import { formatApiError } from '../utils/api';
+import { useDialogA11y } from '../hooks/useDialogA11y';
 
 interface MasterAdminViewProps {
   cards: CardRecord[];
@@ -57,6 +58,10 @@ export const MasterAdminView: React.FC<MasterAdminViewProps> = ({
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
   const [editingAdmin, setEditingAdmin] = useState<AdminUser | null>(null);
 
+  const adminDialogTitleId = useId();
+  const deleteAdminDialogTitleId = useId();
+  const adminDialogRef = useDialogA11y(isModalOpen, () => setIsModalOpen(false));
+
   // Form state
   const nameId = useId();
   const emailId = useId();
@@ -73,6 +78,7 @@ export const MasterAdminView: React.FC<MasterAdminViewProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
   const [adminToDelete, setAdminToDelete] = useState<AdminUser | null>(null);
+  const deleteAdminDialogRef = useDialogA11y(Boolean(adminToDelete), () => setAdminToDelete(null));
   const [isDeleting, setIsDeleting] = useState(false);
   const [actionFeedback, setActionFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [requestTab, setRequestTab] = useState<'pending' | 'approved' | 'rejected'>('pending');
@@ -722,7 +728,13 @@ export const MasterAdminView: React.FC<MasterAdminViewProps> = ({
       {/* Add / Edit Admin Modal */}
       {isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="relative w-full max-w-xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92vh]">
+          <div
+            ref={adminDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={adminDialogTitleId}
+            className="relative w-full max-w-xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92vh]"
+          >
             {/* Modal Header */}
             <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 shrink-0">
               <div className="flex items-center gap-2.5">
@@ -730,7 +742,7 @@ export const MasterAdminView: React.FC<MasterAdminViewProps> = ({
                   <ShieldCheck className="w-4 h-4" />
                 </div>
                 <div>
-                  <h2 className="text-sm font-bold text-slate-900">
+                  <h2 id={adminDialogTitleId} className="text-sm font-bold text-slate-900">
                     {editingAdmin ? `Edit Admin: ${editingAdmin.name}` : 'Register New Sub-Admin'}
                   </h2>
                   <p className="text-[11px] text-slate-500">
@@ -743,6 +755,7 @@ export const MasterAdminView: React.FC<MasterAdminViewProps> = ({
                 disabled={isSubmitting}
                 onClick={() => setIsModalOpen(false)}
                 className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                aria-label="Close dialog"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1037,13 +1050,19 @@ export const MasterAdminView: React.FC<MasterAdminViewProps> = ({
       {/* Delete Admin Confirmation Modal */}
       {adminToDelete && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+          <div
+            ref={deleteAdminDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={deleteAdminDialogTitleId}
+            className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4"
+          >
             <div className="w-12 h-12 rounded-2xl bg-red-50 text-[#EA4335] flex items-center justify-center mx-auto border border-red-100">
               <Trash2 className="w-6 h-6" />
             </div>
 
             <div className="text-center space-y-1.5">
-              <h3 className="text-sm font-bold text-slate-900">
+              <h3 id={deleteAdminDialogTitleId} className="text-sm font-bold text-slate-900">
                 Delete Registered Admin?
               </h3>
               <p className="text-xs text-slate-600">
