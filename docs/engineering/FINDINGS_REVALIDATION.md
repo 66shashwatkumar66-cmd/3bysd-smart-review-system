@@ -92,7 +92,7 @@ production behavior that could not be executed.
 
 | ID | Sev | Status | Evidence / note |
 |---|---|---|---|
-| UX-01 | Medium | PARTIALLY_RESOLVED | Reusable `useDialogA11y` hook gives Escape close, focus trap, focus restore and `role="dialog"`/`aria-modal`/`aria-labelledby` to 5 modals (`AssignCardModal`, `BatchGeneratorModal`, `GoogleAuthModal`, `FirebaseDiagnosticsModal`, `MobileSimulatorModal`) with tests. Inline modals in `CardsTable`, `MasterAdminView`, `UsersManagementView`, `AdvertisementManagementView` still lack it. |
+| UX-01 | Medium | RESOLVED | `useDialogA11y` gives Escape close, focus trap, focus restore and `role="dialog"`/`aria-modal`/`aria-labelledby` to every modal (standalone and inline: `CardsTable`, `MasterAdminView`, `UsersManagementView`, `AdvertisementManagementView`). Hook and inline-modal tests added. |
 | UX-02 | Medium | OPEN | Div-based tables still lack table semantics. |
 | UX-03 | Low | RESOLVED | Root `ErrorBoundary` wraps the app. `src/main.tsx` |
 | UX-04 | Low | PARTIALLY_RESOLVED | Success/info toasts auto-dismiss; error toasts intentionally persist. `App.tsx:145–152` |
@@ -182,13 +182,13 @@ production behavior that could not be executed.
 
 | ID | Sev | Status | Evidence / note |
 |---|---|---|---|
-| TEST-01 | High | RESOLVED | Vitest runner + CI test step; 16 files / 123 tests passing. |
+| TEST-01 | High | RESOLVED | Vitest runner + CI test step; 18 files / 131 tests passing. |
 | TEST-02 | High | BLOCKED | Rules tests need the Firestore emulator (Java/Firebase CLI absent). |
 | TEST-03 | High | PARTIALLY_RESOLVED | `scripts/guard.ts` requires `ALLOW_LIVE_E2E=true` (and refuses `NODE_ENV=production`) for the seven destructive/paid scripts; other legacy scripts still unguarded. |
 | TEST-04 | Medium | OPEN | Stale removed endpoints still referenced in diagnostics. |
 | TEST-05 | Medium | PARTIALLY_RESOLVED | New AI/unit tests are deterministic; old script-based AI tests remain non-deterministic. |
 | TEST-06 | Medium | PARTIALLY_RESOLVED | Test-local fixtures exist; no shared factory library across suites. |
-| TEST-07 | Medium | RESOLVED | `@vitest/coverage-v8` installed; `npm run test:coverage` works and reports 36.5% statements / 37.0% lines (measured 2026-12-09). |
+| TEST-07 | Medium | RESOLVED | `@vitest/coverage-v8` installed; `npm run test:coverage` works and reports 31.2% statements / 31.5% lines (measured 2026-12-09). |
 | TEST-08 | Medium | RESOLVED | CI enforces typecheck; local scripts exist. |
 
 ## 26.10 Scalability/reliability (12)

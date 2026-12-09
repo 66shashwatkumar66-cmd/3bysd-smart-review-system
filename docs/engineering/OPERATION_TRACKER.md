@@ -28,7 +28,7 @@
 | Phase | Name | Status | Key evidence |
 |---|---|---|---|
 | 00 | Baseline, revalidation & blueprint | 🟡 PARTIAL | Blueprint + tracker + 144-row matrix created |
-| 01 | Test & verification harness | ✅ DONE | Vitest 16 files / 123 tests; coverage 36.5%; micro-bench script; tsc clean; CI runs tests |
+| 01 | Test & verification harness | ✅ DONE | Vitest 18 files / 131 tests; coverage 31.2%; micro-bench script; tsc clean; CI runs tests |
 | 02 | Schema & data contracts | 🟡 PARTIAL | zod + canonical enums; rules-drift contract test; admin bodies open |
 | 03 | Security rules hardening | 🟡 PARTIAL | Rules edited in-file; deploy BLOCKED |
 | 04 | Centralized authz & server identity | 🟡 PARTIAL | Token verifier + permission matrix + `requirePermission` on all admin routes; restricted card scoping; inline ownership checks remain |
@@ -38,7 +38,7 @@
 | 08 | Analytics & ad integrity | 🟡 PARTIAL | Server ad eligibility/metrics; no aggregation pipeline |
 | 09 | Data migration & storage | 🟡 PARTIAL | Idempotent runner + logo extraction dry-run; not applied |
 | 10 | Performance & bundle | ✅ DONE | Lazy admin chunks, no Firebase on public route, fonts self-hosted |
-| 11 | Accessibility & UX resilience | 🟡 PARTIAL | Error boundary; accessible dialog hook on 5 modals; table semantics open |
+| 11 | Accessibility & UX resilience | 🟡 PARTIAL | Error boundary; accessible dialogs on every modal; table semantics open |
 | 12 | Observability & operations | 🟡 PARTIAL | Logs/metrics/request IDs/health; no tracing/retention policy |
 | 13 | Scalability & load validation | 🟡 PARTIAL | Local micro-benchmarks + scan concurrency tests; production load tests require approval |
 | 14 | Final forensic audit & release gate | 🟡 REPORTED | `docs/engineering/FINAL_FORENSIC_AUDIT.md`; code gates PASS, release NO-GO on external blockers |
@@ -93,8 +93,8 @@ Implemented:
 Measured evidence (2026-12-09):
 ```
 tsc --noEmit ............ clean
-vitest run .............. 16 files / 123 tests passed
-vitest --coverage ....... 36.5% statements / 37.0% lines
+vitest run .............. 18 files / 131 tests passed
+vitest --coverage ....... 31.2% statements / 31.5% lines
 npm run build ........... OK (server.js 121.6 kB)
 npm run bench ........... all hot paths above sanity floors
 ```
@@ -112,7 +112,7 @@ finalizeReviewText (1.4 KB)    83,288 ops/sec   p50 0.0117 ms
 ```
 
 Residual / next:
-- Coverage is 36.5% statements: strong on new modules, weak on legacy UI and
+- Coverage is 31.2% statements: strong on new modules, weak on legacy UI and
   `server.ts`. Raise with route/admin tests before claiming broad coverage.
 - Firestore rules tests need the emulator (Java/Firebase CLI absent) → BLOCKED.
 - Playwright E2E not installed/verified.
@@ -364,21 +364,21 @@ Implemented:
 - Subscription/expired/upcoming states have clean customer copy.
 - `src/hooks/useDialogA11y.ts`: Escape close, focus trap, focus restore.
 - Applied to `AssignCardModal`, `BatchGeneratorModal`, `GoogleAuthModal`,
-  `FirebaseDiagnosticsModal`, `MobileSimulatorModal` with `role="dialog"`,
-  `aria-modal`, `aria-labelledby` and labelled close buttons.
+  `FirebaseDiagnosticsModal`, `MobileSimulatorModal` and the inline modals in
+  `CardsTable`, `MasterAdminView`, `UsersManagementView` and
+  `AdvertisementManagementView`, with `role="dialog"`, `aria-modal`,
+  `aria-labelledby` and labelled close buttons.
 - `tests/hooks/useDialogA11y.test.tsx` covers focus move, Escape, Tab and
-  Shift+Tab wrapping.
+  Shift+Tab wrapping; `tests/components/CardsTable.test.tsx` asserts the inline
+  delete confirmation exposes dialog semantics and closes on Escape.
 
 Residual:
-- Inline modals in `CardsTable`, `MasterAdminView`, `UsersManagementView`,
-  `AdvertisementManagementView` still lack the hook.
 - Div-based tables lack table semantics.
 - No tab loading skeletons.
 - No i18n framework.
 - Hardcoded experience tags.
 
 Next:
-- Apply `useDialogA11y` to the remaining inline modals.
 - Add semantic table roles or real tables.
 
 ---
@@ -450,7 +450,7 @@ Local next steps:
 Entry criteria review:
 - Phases 02–13 are DONE or explicitly accepted as PARTIAL/BLOCKED.
 - Full test suite (123), typecheck (strict) and build are green.
-- Revalidation matrix updated (44 resolved / 50 partial / 43 open / 4 blocked /
+- Revalidation matrix updated (45 resolved / 49 partial / 43 open / 4 blocked /
   1 unverified / 2 n/a).
 - No secrets or PII were introduced in this pass.
 - Rollback remains trivial: all changes are local commits; no deploy or data
@@ -477,8 +477,8 @@ Reported outputs:
 | Check | Result |
 |---|---|
 | `tsc --noEmit` | clean |
-| `vitest run` | 16 files / 123 tests passed |
-| `vitest run --coverage` | 36.5% statements / 37.0% lines |
+| `vitest run` | 18 files / 131 tests passed |
+| `vitest run --coverage` | 31.2% statements / 31.5% lines |
 | `npm run build` | OK; `server.js` 121.6 kB |
 | `npm run bench` | all hot paths above sanity floors |
 | Public route Firebase-free | verified by chunk grep/preload |
@@ -493,22 +493,23 @@ Reported outputs:
 | Commit | Message | Scope |
 |---|---|---|
 | `aeffeaf` | SLIOTUINAND OPTIMIZRING | V2 slice: server modules, public API, AI service, tests |
-| `a198999` | docs: add final audit-to-optimization report | docs |
-| `af07655` | docs: record measured before/after optimization results | docs |
+| `1d9c82b` | feat: central authz, AI cache, accessible dialogs and local benchmarks | authz, AI, a11y, tests |
+| `cb09a6a` | chore: strict TS, live E2E consent guard and final audit report | strict, guards, docs |
 | `a198999`… | prior audit/optimization commits | baseline |
 
-New work after `aeffeaf` (token verifier, entitlements, migrations, docs, CI
-tests) is committed as a follow-up local commit; nothing is pushed.
+New work after `aeffeaf` is committed as local follow-up commits; nothing is
+pushed.
 
 ---
 
 ## Next actions (ordered)
 
-1. Commit the Phase 00–02 safe additions (docs, verifier, migrations, CI test
-   step, entitlement, security headers/health fixes).
-2. Add canonical enum module + contract test to close DATA-01/02/03.
-3. Apply permission checks to all admin routes (Phase 04 residual).
-4. Add accessible modal primitive + tests (Phase 11).
-5. Add local micro-benchmarks and a scan-dedupe concurrency test (Phase 13 local).
-6. Prepare (not deploy) stricter Firestore rules with a compatibility plan.
-7. Re-run tsc/tests/build and refresh the revalidation matrix.
+1. Extend the accessible-dialog pass to table semantics and loading skeletons
+   (Phase 11 residual).
+2. Add zod contracts for legacy admin request bodies without tightening
+   compatibility (Phase 02 residual).
+3. Add pagination/cursor reads for scan logs (Phase 07 residual).
+4. Prepare (not deploy) stricter Firestore rules with a compatibility plan.
+5. Provision a staging project, then run rules/emulator, Playwright and load
+   validation (blocked on approval/credentials).
+6. Restore Git push access and back up local commits.

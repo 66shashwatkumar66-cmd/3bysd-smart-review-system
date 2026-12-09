@@ -282,7 +282,7 @@ their old shapes during the compatibility window.
 | Firestore rules | Emulator | **BLOCKED** (no Java/Firebase CLI) |
 | Browser E2E | Playwright | Not installed/verified |
 | Load/scalability | k6/autocannon (local) | Pending; micro-bench script implemented |
-| Coverage | `@vitest/coverage-v8` | Implemented (36.5% statements baseline) |
+| Coverage | `@vitest/coverage-v8` | Implemented (31.2% statements baseline) |
 
 CI (`.github/workflows/ci.yml`) runs install → typecheck → tests → build.
 Deployment and rules/index deploys are intentionally not automated yet.

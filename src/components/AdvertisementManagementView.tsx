@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useId } from 'react';
 import { Advertisement, AdPlacement, AdStatus, AdminUser } from '../types';
 import { fetchAds, saveAd, deleteAd, isSafeUrl } from '../utils/adsApi';
+import { useDialogA11y } from '../hooks/useDialogA11y';
 import {
   Megaphone,
   Plus,
@@ -69,6 +70,13 @@ export const AdvertisementManagementView: React.FC<AdvertisementManagementViewPr
   // Modal states
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
   const [editingAd, setEditingAd] = useState<Partial<Advertisement> | null>(null);
+  const adDialogTitleId = useId();
+  const previewDialogTitleId = useId();
+  const deleteAdDialogTitleId = useId();
+  const adDialogRef = useDialogA11y(isModalOpen, () => {
+    setIsModalOpen(false);
+    setEditingAd(null);
+  });
   const [formError, setFormError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
@@ -80,6 +88,9 @@ export const AdvertisementManagementView: React.FC<AdvertisementManagementViewPr
 
   // Quick preview modal state
   const [previewAd, setPreviewAd] = useState<Advertisement | null>(null);
+
+  const previewDialogRef = useDialogA11y(Boolean(previewAd), () => setPreviewAd(null));
+  const deleteAdDialogRef = useDialogA11y(Boolean(adToDelete), () => setAdToDelete(null));
 
   const loadAdsData = async () => {
     setLoading(true);
@@ -690,7 +701,13 @@ export const AdvertisementManagementView: React.FC<AdvertisementManagementViewPr
       {/* CREATE / EDIT AD MODAL */}
       {isModalOpen && editingAd && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto animate-fadeIn">
-          <div className="bg-white rounded-3xl max-w-xl w-full shadow-2xl border border-slate-200 overflow-hidden my-6">
+          <div
+            ref={adDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={adDialogTitleId}
+            className="bg-white rounded-3xl max-w-xl w-full shadow-2xl border border-slate-200 overflow-hidden my-6"
+          >
             {/* Modal Header */}
             <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/60">
               <div className="flex items-center gap-2.5">
@@ -700,7 +717,7 @@ export const AdvertisementManagementView: React.FC<AdvertisementManagementViewPr
                   </div>
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">
+                  <h3 id={adDialogTitleId} className="text-sm font-bold text-slate-900">
                     {editingAd.id ? 'Edit Advertisement' : 'Create New Advertisement'}
                   </h3>
                   <p className="text-[11px] text-slate-500">
@@ -716,6 +733,7 @@ export const AdvertisementManagementView: React.FC<AdvertisementManagementViewPr
                   setEditingAd(null);
                 }}
                 className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60"
+                aria-label="Close dialog"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -1036,15 +1054,22 @@ export const AdvertisementManagementView: React.FC<AdvertisementManagementViewPr
       {/* QUICK PREVIEW MODAL */}
       {previewAd && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 animate-fadeIn">
-          <div className="bg-white rounded-3xl max-w-sm w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+          <div
+            ref={previewDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={previewDialogTitleId}
+            className="bg-white rounded-3xl max-w-sm w-full p-6 shadow-2xl border border-slate-200 space-y-4"
+          >
             <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">
+              <span id={previewDialogTitleId} className="text-xs font-bold text-slate-500 uppercase tracking-wider">
                 Public Review Stand Preview
               </span>
               <button
                 type="button"
                 onClick={() => setPreviewAd(null)}
                 className="p-1 rounded-lg text-slate-400 hover:text-slate-700"
+                aria-label="Close dialog"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1107,12 +1132,18 @@ export const AdvertisementManagementView: React.FC<AdvertisementManagementViewPr
       {/* DELETE CONFIRMATION MODAL */}
       {adToDelete && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 animate-fadeIn">
-          <div className="bg-white rounded-3xl max-w-sm w-full p-6 shadow-2xl border border-slate-200 text-center space-y-4">
+          <div
+            ref={deleteAdDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={deleteAdDialogTitleId}
+            className="bg-white rounded-3xl max-w-sm w-full p-6 shadow-2xl border border-slate-200 text-center space-y-4"
+          >
             <div className="w-12 h-12 rounded-2xl bg-red-50 text-red-600 flex items-center justify-center mx-auto border border-red-200">
               <Trash2 className="w-6 h-6" />
             </div>
             <div>
-              <h3 className="text-base font-bold text-slate-900">
+              <h3 id={deleteAdDialogTitleId} className="text-base font-bold text-slate-900">
                 Delete Advertisement?
               </h3>
               <p className="text-xs text-slate-500 mt-1">

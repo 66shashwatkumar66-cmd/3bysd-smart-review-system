@@ -24,8 +24,8 @@ The application is materially safer and better tested than the original audit ba
 
 ```
 tsc --noEmit ................ clean (strict: true)
-vitest run .................. 16 files / 123 tests passed
-vitest run --coverage ....... 36.5% statements / 37.0% lines
+vitest run .................. 18 files / 131 tests passed
+vitest run --coverage ....... 31.2% statements / 31.5% lines
 npm run build ............... OK (Vite ~0.5–1.7 s; server.js 121.6 kB)
 npm run bench ............... all sanity floors passed
 ```
@@ -62,8 +62,8 @@ All 144 original findings were re-checked and are tracked in `docs/engineering/F
 
 | Status | Count |
 |---|---|
-| RESOLVED | 44 |
-| PARTIALLY_RESOLVED | 50 |
+| RESOLVED | 45 |
+| PARTIALLY_RESOLVED | 49 |
 | OPEN | 43 |
 | BLOCKED | 4 |
 | UNVERIFIED | 1 |
@@ -76,7 +76,7 @@ Highlights of this pass:
 - Role-scoped `GET /api/cards` (master: all, restricted: owned).
 - Canonical domain enums with a `firestore.rules` parity test.
 - AI response cache, output normalization, env-configurable models.
-- Accessible dialog behavior (Escape, focus trap, focus restore) on five modals.
+- Accessible dialog behavior (Escape, focus trap, focus restore, labelled modal) on every modal, standalone and inline.
 - Scan-recorder idempotency and concurrency tests.
 - Live-E2E scripts now require explicit consent and refuse `NODE_ENV=production`.
 - `strict: true` enabled in TypeScript.
@@ -117,15 +117,16 @@ Highlights of this pass:
 
 | Area | Files / tests |
 |---|---|
-| URL/card helpers, subscriptions, safe URLs, ad eligibility | 5 files |
+| URL/card helpers, subscriptions, safe URLs, ad eligibility | 4 files |
 | Token verifier, permissions, entitlement, migrations | 4 files |
 | AI service, output normalization, domain enum/rules parity | 3 files |
 | Scan recorder (dedupe, concurrency, fallback) | 1 file |
+| Rate limiter (windows, keys, headers) | 1 file |
 | Public router, Express server (Supertest) | 2 files |
-| Customer view, dialog a11y (RTL + jsdom) | 2 files |
-| **Total** | **16 files / 123 tests** |
+| Customer view, dialog a11y, table dialogs (RTL + jsdom) | 3 files |
+| **Total** | **18 files / 131 tests** |
 
-Coverage is deliberately reported as a baseline: new modules are well covered; legacy UI and the monolithic `server.ts` are not. 36.5% statements is **not** presented as “good coverage”.
+Coverage is deliberately reported as a baseline: new modules are well covered; legacy UI and the monolithic `server.ts` are not. 31.2% statements is **not** presented as “good coverage”.
 
 ---
 
@@ -154,7 +155,7 @@ Coverage is deliberately reported as a baseline: new modules are well covered; l
 | Single `server.ts` | Medium | Typed modules extracted around it | Maintenance/merge risk |
 | JSON fallback store | High | Documented as fallback only | Not safe for concurrent production writes |
 | No App Check | Medium | Rate limits, schema validation | Scripted abuse still possible |
-| Coverage 36.5% | Medium | Focused tests on new modules | Legacy paths rely on manual verification |
+| Coverage 31.2% | Medium | Focused tests on new modules | Legacy paths rely on manual verification |
 | No browser E2E | Medium | RTL component tests | Navigation/QR flows unverified end-to-end |
 
 ---
@@ -187,7 +188,7 @@ npm run build
 npm run bench
 ```
 
-Expected: all green; coverage prints ~36.5% statements; build emits `server.js` ~121.6 kB.
+Expected: all green; coverage prints ~31.2% statements; build emits `server.js` ~121.6 kB.
 
 Guard check for live scripts (must exit 1):
 
