@@ -2,6 +2,7 @@ import express, { Request, Response, NextFunction } from 'express';
 import compression from 'compression';
 import path from 'path';
 import fs from 'fs';
+import { randomUUID } from 'crypto';
 import dotenv from 'dotenv';
 import { initializeApp, getApps } from 'firebase/app';
 import {
@@ -14,16 +15,24 @@ import {
   setDoc,
   increment,
 } from 'firebase/firestore';
-import { generateReviewWithGemini } from './src/services/reviewGenerator';
+import { generateReviewUnified, createConsoleUsageSink, type AiUsageEvent } from './src/services/aiReviewService';
 import {
   getSubscriptionStatus,
   isSubscriptionAccessible,
   validateSubscriptionDates,
 } from './src/utils/subscription';
 import { isSafeHttpUrl } from './src/utils/safeUrl';
+import { createLogger } from './server/observability/logger';
+import { incrementCounter, observeTiming, snapshotMetrics } from './server/observability/metrics';
+import { createRateLimiter } from './server/security/rateLimit';
+import { getAdminFirestore } from './server/integrations/adminFirestore';
+import { createScanRecorder } from './server/services/scanRecorder';
+import { createPublicRouter } from './server/http/publicRouter';
+import { FieldValue } from 'firebase-admin/firestore';
 
 dotenv.config();
 
+const logger = createLogger({ service: '3dbysd-server' });
 const MASTER_ADMIN_EMAIL = '66shashwatkumar66@gmail.com';
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -65,6 +74,21 @@ try {
 app.use(compression());
 app.use(express.json({ limit: '4mb' }));
 app.use(express.urlencoded({ extended: true, limit: '4mb' }));
+
+// Correlation ID + request timing for every request (including static assets).
+app.use((req, res, next) => {
+  const incoming = String(req.headers['x-request-id'] || '').trim();
+  const requestId = /^[a-zA-Z0-9._-]{8,128}$/.test(incoming) ? incoming : randomUUID();
+  res.locals.requestId = requestId;
+  res.setHeader('X-Request-Id', requestId);
+  const started = Date.now();
+  res.on('finish', () => {
+    const elapsed = Date.now() - started;
+    observeTiming('http.request', elapsed);
+    incrementCounter(`http.status.${res.statusCode}`);
+  });
+  next();
+});
 app.use(
   '/uploads',
   express.static(path.resolve(process.cwd(), 'public', 'uploads'), {
@@ -402,6 +426,24 @@ async function fetchAuthoritativeCardServer(cardId: string): Promise<{
     return { card: null, source: 'none' };
   }
 
+  // Prefer the Admin SDK: it is not subject to Firestore rules, so the server
+  // keeps working even after public direct reads are locked down.
+  const admin = await getAdminFirestore();
+  if (admin) {
+    try {
+      const snap = await admin.collection('cards').doc(cleanId).get();
+      if (snap.exists) {
+        return {
+          card: { id: snap.id, ...(snap.data() as Omit<CardRecord, 'id'>) } as CardRecord,
+          source: 'firestore',
+        };
+      }
+      return { card: null, source: 'firestore' };
+    } catch (err) {
+      logger.warn('admin_card_lookup_failed', { error: err, cardId: cleanId });
+    }
+  }
+
   if (serverDb) {
     try {
       const snap = await getDoc(doc(serverDb, 'cards', cleanId));
@@ -540,6 +582,111 @@ function writeAds(ads: any[]): void {
   writeJsonArray(ADS_FILE, ads);
 }
 
+// ================= Public Customer API (server-authoritative) =================
+
+async function listAllAdsServer(): Promise<any[]> {
+  const admin = await getAdminFirestore();
+  if (admin) {
+    try {
+      const snap = await admin.collection('ads').get();
+      return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    } catch (err) {
+      logger.warn('admin_ads_read_failed', { error: err });
+    }
+  }
+  if (serverDb) {
+    try {
+      const snap = await getDocs(collection(serverDb, 'ads'));
+      const ads: any[] = [];
+      snap.forEach((d) => ads.push({ id: d.id, ...d.data() }));
+      return ads;
+    } catch {
+      return readAds();
+    }
+  }
+  return readAds();
+}
+
+async function recordAdMetricServer(id: string, metric: 'impression' | 'click'): Promise<boolean> {
+  const field = metric === 'impression' ? 'impressions' : 'clicks';
+  const admin = await getAdminFirestore();
+  if (admin) {
+    try {
+      await admin.collection('ads').doc(id).update({ [field]: FieldValue.increment(1) });
+      incrementCounter(`ads.${metric}`);
+      return true;
+    } catch (err) {
+      logger.warn('admin_ad_metric_failed', { error: err, adId: id, metric });
+      return false;
+    }
+  }
+  if (serverDb) {
+    try {
+      await updateDoc(doc(serverDb, 'ads', id), { [field]: increment(1) });
+      incrementCounter(`ads.${metric}`);
+      return true;
+    } catch (err) {
+      logger.warn('client_ad_metric_failed', { error: err, adId: id, metric });
+    }
+  }
+  return false;
+}
+
+const publicScanRecorder = createScanRecorder({
+  getAdminDb: getAdminFirestore,
+  clientDb: serverDb,
+  logger,
+});
+
+const publicRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 120,
+  keyPrefix: 'public',
+});
+
+app.use(
+  '/api/public',
+  publicRateLimiter.middleware,
+  createPublicRouter({
+    getCard: async (id) => {
+      const { card } = await fetchAuthoritativeCardServer(id);
+      return { card };
+    },
+    getSubscription: (card) => isSubscriptionAccessible(card),
+    sanitizeCard: (card) => sanitizePublicCard(card),
+    recordScan: (input) => publicScanRecorder.record(input),
+    listAds: () => listAllAdsServer(),
+    recordAdMetric: (id, metric) => recordAdMetricServer(id, metric),
+    logger,
+  })
+);
+
+const aiUsageSink = {
+  async record(event: AiUsageEvent): Promise<void> {
+    incrementCounter('ai.requests');
+    incrementCounter(`ai.${event.status}`);
+    observeTiming('ai.request', event.durationMs);
+    const record = {
+      ...event,
+      createdAt: new Date().toISOString(),
+    };
+    const admin = await getAdminFirestore();
+    if (admin) {
+      await admin
+        .collection('ai_usage')
+        .doc(event.requestId)
+        .set(record, { merge: true })
+        .catch((err) => logger.warn('ai_usage_write_failed', { error: err }));
+    } else if (serverDb) {
+      await setDoc(doc(serverDb, 'ai_usage', event.requestId), record, { merge: true }).catch((err) =>
+        logger.warn('ai_usage_write_failed', { error: err })
+      );
+    } else {
+      createConsoleUsageSink().record(event);
+    }
+  },
+};
+
 // ================= Health Check =================
 
 app.get('/api/health', (_req: Request, res: Response) => {
@@ -547,9 +694,16 @@ app.get('/api/health', (_req: Request, res: Response) => {
     success: true,
     status: 'ok',
     database: serverDb ? 'firestore' : 'local_fallback',
+    adminSdk: Boolean(process.env.FIREBASE_ADMIN_PROJECT_ID || process.env.FIRESTORE_EMULATOR_HOST),
     aiConfigured: Boolean(process.env.GEMINI_API_KEY),
+    uptimeSeconds: snapshotMetrics().uptimeSeconds,
     timestamp: new Date().toISOString(),
   });
+});
+
+// Master-only operational metrics. Public health stays intentionally small.
+app.get('/api/metrics', requireMasterAdmin, (_req: AuthenticatedRequest, res: Response) => {
+  res.json({ success: true, metrics: snapshotMetrics() });
 });
 
 // ================= Cards REST API =================
@@ -1278,7 +1432,10 @@ app.post('/api/generate-review', aiRateLimit, async (req: Request, res: Response
     }
 
     const requestId = `exp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-    const result = await generateReviewWithGemini({ ...enrichedPayload, requestId });
+    const result = await generateReviewUnified(
+      { ...enrichedPayload, requestId },
+      { usageSink: aiUsageSink }
+    );
     if (!result.success) {
       let statusCode = 502;
       if (
@@ -1573,12 +1730,26 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    logger.info('server_started', { port: PORT, nodeEnv: process.env.NODE_ENV || 'development' });
     console.log(`3DBYSD Smart Reviews server running on http://0.0.0.0:${PORT}`);
   });
+
+  const shutdown = (signal: string) => {
+    logger.info('server_shutdown', { signal });
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(1), 10_000).unref();
+  };
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+export { app };
+
+if (process.env.NODE_ENV !== 'test') {
+  startServer().catch((err) => {
+    logger.error('server_start_failed', { error: err });
+    console.error('Failed to start server:', err);
+    process.exit(1);
+  });
+}

@@ -1,12 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { CardRecord } from '../types';
-import {
-  extractCardId,
-  isValidCardId,
-  lookupCard,
-  getCachedCard,
-  CustomerLoadState,
-} from '../utils/cardLookup';
+import { CardRecord, CustomerLoadState } from '../types';
+import { extractCardId, isValidCardId } from '../utils/cardId';
+import { getCachedCard } from '../utils/cardCache';
+import { lookupPublicCard, recordPublicScan } from './publicApi';
 import { CustomerReviewView } from '../components/CustomerReviewView';
 
 /**
@@ -50,7 +46,7 @@ export function CustomerRoot() {
     }
 
     try {
-      const result = await lookupCard(targetId, { recordScan });
+      const result = await lookupPublicCard(targetId);
 
       if (activeLookupReqIdRef.current !== reqId) return;
 
@@ -58,6 +54,10 @@ export function CustomerRoot() {
         setCustomerCard(result.card);
         setCustomerLoadState('success');
         setCustomerErrorMessage(null);
+        if (recordScan) {
+          // Fire-and-forget: the page must render even if analytics is down.
+          void recordPublicScan(result.card.id);
+        }
       } else if (result.status === 'not_found') {
         setCustomerCard(null);
         setCustomerLoadState('not_found');

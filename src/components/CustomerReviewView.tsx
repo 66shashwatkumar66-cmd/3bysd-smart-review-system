@@ -28,7 +28,7 @@ import {
   X,
 } from 'lucide-react';
 
-import { CustomerLoadState } from '../utils/cardLookup';
+import { CustomerLoadState } from '../types';
 import { formatWhatsAppUrl, formatInstagramUrl } from '../utils/socialLinks';
 import { isSubscriptionAccessible, formatDisplayDate } from '../utils/subscription';
 

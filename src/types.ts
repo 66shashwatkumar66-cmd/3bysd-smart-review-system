@@ -1,5 +1,15 @@
 export type SubscriptionStatus = 'unconfigured' | 'upcoming' | 'active' | 'expired';
 
+/** Public card lookup lifecycle shared by the customer entry and review view. */
+export type CustomerLoadState = 'loading' | 'success' | 'not_found' | 'error' | 'invalid_id';
+
+export interface CardLookupResult {
+  status: CustomerLoadState;
+  card: CardRecord | null;
+  errorMessage?: string;
+  isNetworkError?: boolean;
+}
+
 export interface CardRecord {
   id: string; // e.g. "0001", "0002"
   status: 'available' | 'assigned' | 'disabled';

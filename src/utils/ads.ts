@@ -1,114 +1,95 @@
 import { Advertisement } from '../types';
-import { db } from '../firebaseCore';
 import {
-  collection,
-  doc,
-  getDocs,
-  updateDoc,
-  increment,
-} from 'firebase/firestore';
+  isSafeUrl,
+  isAdCurrentlyEligible,
+  sortAdsByPriority,
+} from './adEligibility';
 
-// Public (customer-facing) ad helpers. Firebase Core/Firestore only — no Auth,
-// no admin API layer — so this module is safe to ship on the QR review route.
-const ADS_COLLECTION = 'ads';
+// Public (customer-facing) ad client. This module talks only to the server's
+// public API — no Firebase imports — so the QR review route never downloads
+// Firestore just to render a sponsored card.
 const ADS_STORAGE_KEY = '3dbysd_smart_reviews_ads';
+const API_BASE =
+  typeof import.meta !== 'undefined' && import.meta.env?.VITE_PUBLIC_BASE_URL
+    ? String(import.meta.env.VITE_PUBLIC_BASE_URL).replace(/\/+$/, '')
+    : '';
 
-/**
- * Validates that a destination URL uses safe protocols (http, https).
- */
-export function isSafeUrl(url: string): boolean {
-  if (!url || typeof url !== 'string') return false;
-  const trimmed = url.trim().toLowerCase();
-  return trimmed.startsWith('https://') || trimmed.startsWith('http://');
+export { isSafeUrl, isAdCurrentlyEligible, sortAdsByPriority };
+
+function isAdvertisement(value: unknown): value is Advertisement {
+  return Boolean(value && typeof value === 'object' && typeof (value as any).id === 'string');
 }
 
 /**
- * Checks whether an advertisement is currently eligible for public display.
- */
-export function isAdCurrentlyEligible(ad: Advertisement): boolean {
-  if (ad.status !== 'active') return false;
-  if (ad.placement === 'disabled') return false;
-
-  const now = Date.now();
-  if (ad.startDate) {
-    const start = new Date(ad.startDate).getTime();
-    if (!isNaN(start) && now < start) return false;
-  }
-  if (ad.endDate) {
-    const end = new Date(ad.endDate).getTime();
-    if (!isNaN(end) && now > end) return false;
-  }
-
-  return true;
-}
-
-/**
- * Fetches publicly eligible advertisements: Cloud Firestore first, then the
- * server REST fallback on transient failure.
+ * Fetches publicly eligible advertisements from the server. Falls back to the
+ * cached list (and then to an empty list) when the network is unavailable.
  */
 export async function fetchAdsPublic(): Promise<Advertisement[]> {
   let adsList: Advertisement[] = [];
-  let loadedFromFirestore = false;
 
   try {
-    const snap = await getDocs(collection(db, ADS_COLLECTION));
-    snap.forEach((d) => {
-      adsList.push({ id: d.id, ...(d.data() as Omit<Advertisement, 'id'>) } as Advertisement);
+    const res = await fetch(`${API_BASE}/api/public/ads`, {
+      headers: { Accept: 'application/json' },
     });
-    loadedFromFirestore = true;
+    if (res.ok) {
+      const data = await res.json();
+      if (data?.success && Array.isArray(data.ads)) {
+        adsList = data.ads.filter(isAdvertisement);
+      }
+    } else if (res.status !== 404) {
+      console.warn('Public ads request failed with status', res.status);
+    }
   } catch (err) {
-    console.warn('Firestore fetchAds notice:', err);
+    console.warn('Public ads request failed:', err);
   }
 
-  if (!loadedFromFirestore) {
+  if (adsList.length === 0 && typeof localStorage !== 'undefined') {
     try {
-      const res = await fetch('/api/ads?public=true');
-      if (res.ok) {
-        const data = await res.json();
-        if (data.success && Array.isArray(data.ads)) {
-          adsList = data.ads;
-        }
+      const raw = localStorage.getItem(ADS_STORAGE_KEY);
+      const cached = raw ? JSON.parse(raw) : [];
+      if (Array.isArray(cached)) {
+        adsList = cached.filter(isAdvertisement);
       }
-    } catch (netErr) {
-      console.warn('Server fetchAds notice:', netErr);
+    } catch {
+      // Ignore cache parse errors.
     }
   }
 
   if (typeof localStorage !== 'undefined' && adsList.length > 0) {
     try {
       localStorage.setItem(ADS_STORAGE_KEY, JSON.stringify(adsList));
-    } catch {}
+    } catch {
+      // Ignore quota/private-browsing errors.
+    }
   }
 
-  return adsList
-    .filter(isAdCurrentlyEligible)
-    .sort((a, b) => (b.priority || 0) - (a.priority || 0));
+  return sortAdsByPriority(adsList.filter(isAdCurrentlyEligible));
+}
+
+async function recordAdMetric(id: string, metric: 'impression' | 'click'): Promise<void> {
+  if (!id) return;
+  try {
+    await fetch(`${API_BASE}/api/public/ads/${encodeURIComponent(id)}/${metric}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive: true,
+      body: '{}',
+    });
+  } catch {
+    // Non-blocking fire-and-forget telemetry.
+  }
 }
 
 /**
- * Atomically increments an ad impression in Cloud Firestore (matches isPublicAdMetricIncrement rule).
+ * Records an ad impression through the server (best effort, non-blocking).
  */
 export async function recordAdImpression(id: string): Promise<void> {
-  if (!id) return;
-  try {
-    await updateDoc(doc(db, ADS_COLLECTION, id), {
-      impressions: increment(1),
-    });
-  } catch {
-    // Non-blocking fire and forget
-  }
+  await recordAdMetric(id, 'impression');
 }
 
 /**
- * Atomically increments an ad click in Cloud Firestore (matches isPublicAdMetricIncrement rule).
+ * Records an ad click through the server (best effort, non-blocking).
  */
 export async function recordAdClick(id: string): Promise<void> {
-  if (!id) return;
-  try {
-    await updateDoc(doc(db, ADS_COLLECTION, id), {
-      clicks: increment(1),
-    });
-  } catch {
-    // Non-blocking fire and forget
-  }
+  await recordAdMetric(id, 'click');
 }
