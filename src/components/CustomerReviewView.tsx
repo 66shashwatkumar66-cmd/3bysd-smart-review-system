@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useId, useRef, useMemo } from 'react';
 import { CardRecord, ReviewLanguage, ReviewTone, Advertisement } from '../types';
+import { CustomerReviewSkeleton } from './CustomerReviewSkeleton';
 import { generateAiReview, extractErrorMessage, extractReviewText } from '../utils/reviewClient';
 import { fetchAdsPublic, recordAdImpression, recordAdClick, isSafeUrl } from '../utils/ads';
 import { isSafeHttpUrl } from '../utils/safeUrl';
@@ -506,29 +507,9 @@ export const CustomerReviewView: React.FC<CustomerReviewViewProps> = ({
   const effectiveLoadState: CustomerLoadState =
     loadState || (isLoading ? 'loading' : card ? 'success' : isSimulator ? 'success' : 'loading');
 
-  // State 1: Loading in-progress (Google 4-color pulse spinner)
+  // Show the review layout immediately while card details load.
   if (effectiveLoadState === 'loading') {
-    return (
-      <div className="min-h-screen bg-[#FDFCFB] flex flex-col justify-center items-center p-6 text-slate-900 antialiased">
-        <div className="max-w-sm w-full bg-white rounded-3xl p-8 border border-slate-200/90 shadow-sm text-center space-y-4 animate-fadeIn">
-          {/* Google 4-Color Pulse Ring */}
-          <div className="relative mx-auto w-16 h-16 rounded-2xl bg-gradient-to-tr from-[#4285F4] via-[#EA4335] via-[#FBBC05] to-[#34A853] p-0.5 shadow-md shadow-blue-500/10">
-            <div className="w-full h-full bg-white rounded-[14px] flex items-center justify-center">
-              <div className="w-6 h-6 border-2 border-[#1A73E8] border-t-transparent rounded-full animate-spin" />
-            </div>
-          </div>
-
-          <div>
-            <h1 className="text-base sm:text-lg font-extrabold text-slate-900">
-              Connecting to Google Reviews
-            </h1>
-            <p className="text-xs text-slate-500 mt-1">
-              Opening your review experience...
-            </p>
-          </div>
-        </div>
-      </div>
-    );
+    return <CustomerReviewSkeleton />;
   }
 
   // State 2: Invalid Card ID (malformed, empty, or illegal characters)

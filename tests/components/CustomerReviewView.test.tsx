@@ -36,6 +36,14 @@ describe('CustomerReviewView', () => {
     expect(screen.getAllByText(/Sunrise Sports/i).length).toBeGreaterThan(0);
   });
 
+  it('shows the review layout immediately while card details are loading', () => {
+    render(<CustomerReviewView card={null} cardId="0001" loadState="loading" />);
+
+    expect(screen.getByRole('status').textContent).toBe('Loading review stand details');
+    expect(screen.queryByText(/Connecting to Google Reviews/i)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Rate \d stars/i })).toBeNull();
+  });
+
   it('shows a not-found state instead of a blank page', () => {
     render(<CustomerReviewView card={null} cardId="9999" loadState="not_found" />);
     expect(screen.getByText(/Business Configuration Not Found/i)).toBeTruthy();

@@ -1,5 +1,6 @@
 import type { ComponentType } from 'react';
 import { createRoot } from 'react-dom/client';
+import { CustomerReviewSkeleton } from './components/CustomerReviewSkeleton.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import './index.css';
 
@@ -41,6 +42,7 @@ const handleLoadError = (err: unknown) => {
 };
 
 if (isCustomerRoute) {
+  renderRoot(CustomerReviewSkeleton);
   void import('./customer/CustomerRoot')
     .then(({ CustomerRoot }) => renderRoot(CustomerRoot))
     .catch(handleLoadError);

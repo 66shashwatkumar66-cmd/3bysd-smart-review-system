@@ -37,6 +37,7 @@ The regression was also independently corroborated by the missing Vercel functio
 - Updated `vercel.json` to configure the public function while retaining the SPA fallback.
 - Changed `src/customer/publicApi.ts` and `src/utils/ads.ts` to use same-origin API paths.
 - Split customer/admin dynamic imports in `src/main.tsx`, avoiding admin/Firebase Auth/QR chunks on direct customer routes.
+- Added `src/components/CustomerReviewSkeleton.tsx` and rendered it before the customer bundle loads; `src/components/CustomerReviewView.tsx` keeps showing it until card data arrives.
 - Added shared environment resolution in `src/firebaseEnvironment.ts`; separated browser config in `src/firebaseConfig.ts` from server config in `server/integrations/firebaseConfig.ts`.
 - Updated `src/firebaseCore.ts`, `server/integrations/adminFirestore.ts`, and `server.ts` to use explicit, matching Firebase project/database settings. Production server configuration no longer embeds or falls back to the development applet config.
 - Updated `src/components/FirebaseCloudPanel.tsx` to remove hard-coded Firebase target fallbacks.
@@ -52,6 +53,7 @@ The built frontend was served locally with a sanitized test card fixture. This d
 
 | Scenario | Result |
 | --- | --- |
+| Cold `/r/0001` with browser cache cleared | Review-shaped skeleton appeared in 74 ms, before the delayed fixture card response; real card UI replaced it on success |
 | Direct navigation and refresh at `/r/0001` | Rendered the fixture customer page both times |
 | `/c/0001`, `/review/0001`, `/nfc/0001` | Rendered the same customer review experience |
 | Legacy `/?card=0001`, `/#/r/0001`, `/#0001` | Rendered using the seeded local fixture cache |
@@ -68,6 +70,7 @@ Validation completed:
 - `npm run typecheck` — passed.
 - `npm test` — 22 files and 141 tests passed.
 - `npm run build` — passed with explicit dummy Firebase values.
+- Loading-state follow-up: `npm test -- tests/components/CustomerReviewView.test.tsx` — 5 tests passed; typecheck and production build passed.
 - Production build without the required Firebase variables — rejected as expected.
 - Checked the generated frontend assets and `server.js`: the checked-in development project ID, database ID, API key, and OAuth client ID were absent.
 - Vercel public function compiled with esbuild; `vercel.json` parsed successfully.
