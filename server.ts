@@ -28,8 +28,10 @@ import { createRateLimiter } from './server/security/rateLimit';
 import { getAdminFirestore, getAdminAuth } from './server/integrations/adminFirestore';
 import { createScanRecorder } from './server/services/scanRecorder';
 import { createPublicRouter } from './server/http/publicRouter';
+import { sanitizePublicCard } from './server/services/publicCard';
 import { createTokenVerifier } from './server/auth/tokenVerifier';
 import { evaluateReviewEntitlement } from './server/services/reviewEntitlement';
+import { getFirebaseConfig } from './server/integrations/firebaseConfig';
 import {
   can,
   isRole,
@@ -47,6 +49,24 @@ import { FieldValue } from 'firebase-admin/firestore';
 
 dotenv.config();
 
+if (process.env.NODE_ENV === 'production') {
+  const requiredFirebaseVariables = [
+    'VITE_FIREBASE_API_KEY',
+    'VITE_FIREBASE_AUTH_DOMAIN',
+    'VITE_FIREBASE_PROJECT_ID',
+    'VITE_FIREBASE_APP_ID',
+    'VITE_FIRESTORE_DATABASE_ID',
+  ];
+  const missingFirebaseVariables = requiredFirebaseVariables.filter(
+    (name) => !process.env[name]?.trim()
+  );
+  if (missingFirebaseVariables.length > 0) {
+    throw new Error(
+      `Production server requires explicit Firebase configuration: ${missingFirebaseVariables.join(', ')}`
+    );
+  }
+}
+
 const logger = createLogger({ service: '3dbysd-server' });
 const MASTER_ADMIN_EMAIL = '66shashwatkumar66@gmail.com';
 const app = express();
@@ -62,16 +82,8 @@ if (!fs.existsSync(UPLOADS_DIR)) {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 }
 
-// Load Firebase applet configuration for authoritative live Firestore lookups and ID token verification
-let firebaseAppletConfig: Record<string, any> = {};
-try {
-  const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-  if (fs.existsSync(cfgPath)) {
-    firebaseAppletConfig = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
-  }
-} catch (err) {
-  console.warn('[Server] Could not load firebase-applet-config.json:', err);
-}
+// Use the same environment-overridable Firebase target as the browser build.
+const firebaseAppletConfig = getFirebaseConfig(process.env);
 
 let serverDb: ReturnType<typeof getFirestore> | null = null;
 try {
@@ -383,35 +395,6 @@ function requirePermission(permission: Permission) {
 /** Master-only gate retained for operations with no lesser-privilege variant. */
 
 /**
- * Strips private owner/internal admin fields before returning a card to public endpoints.
- */
-function sanitizePublicCard(card: CardRecord) {
-  return {
-    id: card.id,
-    status: card.status,
-    businessName: card.businessName,
-    category: card.category,
-    googleReviewUrl: card.googleReviewUrl,
-    aiReviewEnabled: card.aiReviewEnabled,
-    customKeywords: card.customKeywords,
-    reviewTone: card.reviewTone,
-    promptStarter: card.promptStarter,
-    customHeadline: card.customHeadline,
-    logoUrl: card.logoUrl,
-    businessDescription: card.businessDescription,
-    whatsapp: card.whatsapp,
-    instagram: card.instagram,
-    subscriptionStartDate: card.subscriptionStartDate,
-    subscriptionEndDate: card.subscriptionEndDate,
-    subscriptionStatus: card.subscriptionStatus,
-    scansCount: card.scansCount || 0,
-    lastScannedAt: card.lastScannedAt,
-    createdAt: card.createdAt,
-    updatedAt: card.updatedAt,
-  };
-}
-
-/**
  * Authoritative server-side card lookup: Cloud Firestore FIRST, local JSON fallback only on network outage.
  */
 async function fetchAuthoritativeCardServer(cardId: string): Promise<{
@@ -419,7 +402,13 @@ async function fetchAuthoritativeCardServer(cardId: string): Promise<{
   source: 'firestore' | 'local' | 'none';
 }> {
   const cleanId = String(cardId || '').trim();
-  if (!cleanId || !/^[a-zA-Z0-9_-]{1,32}$/.test(cleanId)) {
+  if (
+    !cleanId ||
+    cleanId.length > 64 ||
+    !/^[a-zA-Z0-9._-]+$/.test(cleanId) ||
+    cleanId === '.' ||
+    cleanId === '..'
+  ) {
     return { card: null, source: 'none' };
   }
 

@@ -73,6 +73,16 @@ describe('public API router', () => {
     expect((await request(app).get('/api/public/cards/bad%2Fid')).status).toBe(400);
   });
 
+  it('continues to accept legacy card IDs containing periods', async () => {
+    const { app } = appWith({
+      getCard: async (id) => ({ card: id === 'shop.001' ? card({ id }) : null }),
+    });
+    const res = await request(app).get('/api/public/cards/shop.001');
+
+    expect(res.status).toBe(200);
+    expect(res.body.card.id).toBe('shop.001');
+  });
+
   it('reports subscription restrictions without hiding the card', async () => {
     const { app } = appWith({
       getCard: async () => ({

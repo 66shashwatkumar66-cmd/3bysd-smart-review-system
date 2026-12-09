@@ -1,6 +1,7 @@
 import type { App } from 'firebase-admin/app';
 import type { Firestore } from 'firebase-admin/firestore';
 import type { Auth } from 'firebase-admin/auth';
+import { getFirebaseConfig } from './firebaseConfig';
 
 /**
  * Optional Firebase Admin SDK integration.
@@ -46,8 +47,31 @@ export function isAdminFirestoreConfigured(): boolean {
   return hasExplicitCredentials() || hasEmulator() || hasAdc();
 }
 
+export function resolveAdminFirebaseTarget(
+  env: Record<string, string | undefined> = process.env
+) {
+  const clientConfig = getFirebaseConfig(env);
+  const projectId =
+    env.FIREBASE_ADMIN_PROJECT_ID ||
+    env.GOOGLE_CLOUD_PROJECT ||
+    env.GCLOUD_PROJECT ||
+    clientConfig.projectId;
+  const databaseId = env.FIRESTORE_DATABASE_ID || clientConfig.firestoreDatabaseId;
+
+  if (projectId !== clientConfig.projectId) {
+    throw new Error('Firebase Admin project must match VITE_FIREBASE_PROJECT_ID.');
+  }
+  if (databaseId !== clientConfig.firestoreDatabaseId) {
+    throw new Error('Firebase Admin database must match VITE_FIRESTORE_DATABASE_ID.');
+  }
+
+  return { projectId, databaseId };
+}
+
 async function initAdminApp(): Promise<App | null> {
   if (!isAdminFirestoreConfigured()) return null;
+
+  const { projectId } = resolveAdminFirebaseTarget();
 
   try {
     const { getApps, initializeApp, cert, applicationDefault } = await import('firebase-admin/app');
@@ -58,10 +82,7 @@ async function initAdminApp(): Promise<App | null> {
 
     return initializeApp(
       {
-        projectId:
-          process.env.FIREBASE_ADMIN_PROJECT_ID ||
-          process.env.GOOGLE_CLOUD_PROJECT ||
-          process.env.GCLOUD_PROJECT,
+        projectId,
         credential: hasExplicitCredentials()
           ? cert({
               projectId: process.env.FIREBASE_ADMIN_PROJECT_ID,
@@ -97,7 +118,10 @@ export function getAdminFirestore(): Promise<Firestore | null> {
       if (!app) return null;
       try {
         const { getFirestore } = await import('firebase-admin/firestore');
-        return getFirestore(app);
+        const { databaseId } = resolveAdminFirebaseTarget();
+        return databaseId && databaseId !== '(default)'
+          ? getFirestore(app, databaseId)
+          : getFirestore(app);
       } catch (err) {
         console.warn('[Server] Admin Firestore unavailable:', (err as Error)?.message);
         return null;
