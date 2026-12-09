@@ -132,7 +132,12 @@ export default async function handler(req: any, res: any) {
     }
 
     const cardId = typeof body.cardId === 'string' ? body.cardId.trim() : '';
-    if (!/^[a-zA-Z0-9_-]{1,32}$/.test(cardId)) {
+    if (
+      cardId.length > 64 ||
+      !/^[a-zA-Z0-9._-]+$/.test(cardId) ||
+      cardId === '.' ||
+      cardId === '..'
+    ) {
       return res.status(400).json({
         success: false,
         error: 'A valid card ID is required to generate a review.',

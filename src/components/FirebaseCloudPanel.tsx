@@ -62,8 +62,8 @@ export const FirebaseCloudPanel: React.FC<FirebaseCloudPanelProps> = ({ cards, o
         cardsCount: snap.size,
         latencyMs,
         lastChecked: new Date().toLocaleTimeString(),
-        projectId: firebaseConfig.projectId || 'gen-lang-client-0291366136',
-        databaseId: firebaseConfig.firestoreDatabaseId || 'ai-studio-3dbysdsmartrevie-be7637ce-e380-4474-8c9a-3ce6b5a6c0ce',
+        projectId: firebaseConfig.projectId,
+        databaseId: firebaseConfig.firestoreDatabaseId,
       });
     } catch (err: any) {
       const latencyMs = Math.round(performance.now() - start);
@@ -73,8 +73,8 @@ export const FirebaseCloudPanel: React.FC<FirebaseCloudPanelProps> = ({ cards, o
         latencyMs,
         lastChecked: new Date().toLocaleTimeString(),
         error: err?.message || 'Failed to communicate with Cloud Firestore',
-        projectId: firebaseConfig.projectId || 'gen-lang-client-0291366136',
-        databaseId: firebaseConfig.firestoreDatabaseId || 'ai-studio-3dbysdsmartrevie-be7637ce-e380-4474-8c9a-3ce6b5a6c0ce',
+        projectId: firebaseConfig.projectId,
+        databaseId: firebaseConfig.firestoreDatabaseId,
       });
     } finally {
       setLoading(false);
@@ -86,7 +86,11 @@ export const FirebaseCloudPanel: React.FC<FirebaseCloudPanelProps> = ({ cards, o
   }, []);
 
   const handleCopyDatabaseId = () => {
-    const idToCopy = firebaseConfig.firestoreDatabaseId || 'ai-studio-3dbysdsmartrevie-be7637ce-e380-4474-8c9a-3ce6b5a6c0ce';
+    const idToCopy = firebaseConfig.firestoreDatabaseId;
+    if (!idToCopy) {
+      setNotice({ type: 'error', text: 'Firestore database ID is not configured.' });
+      return;
+    }
     if (navigator.clipboard) {
       navigator.clipboard.writeText(idToCopy);
       setCopiedId(true);
@@ -322,12 +326,12 @@ export const FirebaseCloudPanel: React.FC<FirebaseCloudPanelProps> = ({ cards, o
             <div className="flex items-center gap-2">
               <Server className="w-4 h-4 text-[#FBBC05]" />
               <span className="text-slate-300">Firebase Project ID:</span>
-              <span className="text-white font-bold">{health?.projectId || 'gen-lang-client-0291366136'}</span>
+              <span className="text-white font-bold">{health?.projectId || firebaseConfig.projectId || 'Not configured'}</span>
             </div>
             <div className="flex items-center gap-2">
               <span className="text-slate-400">Database ID:</span>
               <span className="text-amber-300 font-medium truncate max-w-xs">
-                {health?.databaseId || 'ai-studio-3dbysdsmartrevie-be7637ce-e380-4474-8c9a-3ce6b5a6c0ce'}
+                {health?.databaseId || firebaseConfig.firestoreDatabaseId || 'Not configured'}
               </span>
               <button
                 onClick={handleCopyDatabaseId}

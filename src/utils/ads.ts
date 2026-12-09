@@ -9,10 +9,6 @@ import {
 // public API — no Firebase imports — so the QR review route never downloads
 // Firestore just to render a sponsored card.
 const ADS_STORAGE_KEY = '3dbysd_smart_reviews_ads';
-const API_BASE =
-  typeof import.meta !== 'undefined' && import.meta.env?.VITE_PUBLIC_BASE_URL
-    ? String(import.meta.env.VITE_PUBLIC_BASE_URL).replace(/\/+$/, '')
-    : '';
 
 export { isSafeUrl, isAdCurrentlyEligible, sortAdsByPriority };
 
@@ -28,7 +24,7 @@ export async function fetchAdsPublic(): Promise<Advertisement[]> {
   let adsList: Advertisement[] = [];
 
   try {
-    const res = await fetch(`${API_BASE}/api/public/ads`, {
+    const res = await fetch('/api/public/ads', {
       headers: { Accept: 'application/json' },
     });
     if (res.ok) {
@@ -69,7 +65,7 @@ export async function fetchAdsPublic(): Promise<Advertisement[]> {
 async function recordAdMetric(id: string, metric: 'impression' | 'click'): Promise<void> {
   if (!id) return;
   try {
-    await fetch(`${API_BASE}/api/public/ads/${encodeURIComponent(id)}/${metric}`, {
+    await fetch(`/api/public/ads/${encodeURIComponent(id)}/${metric}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       keepalive: true,

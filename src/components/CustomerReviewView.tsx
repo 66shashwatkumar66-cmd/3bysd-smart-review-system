@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useId, useRef, useMemo } from 'react';
 import { CardRecord, ReviewLanguage, ReviewTone, Advertisement } from '../types';
+import { CustomerReviewSkeleton } from './CustomerReviewSkeleton';
+import { getDemoReview } from '../customer/demoCard';
 import { generateAiReview, extractErrorMessage, extractReviewText } from '../utils/reviewClient';
 import { fetchAdsPublic, recordAdImpression, recordAdClick, isSafeUrl } from '../utils/ads';
 import { isSafeHttpUrl } from '../utils/safeUrl';
@@ -37,6 +39,7 @@ interface CustomerReviewViewProps {
   cardId: string;
   onBackToAdmin?: () => void;
   isSimulator?: boolean;
+  demoMode?: boolean;
   isLoading?: boolean;
   loadState?: CustomerLoadState;
   errorMessage?: string | null;
@@ -130,6 +133,7 @@ export const CustomerReviewView: React.FC<CustomerReviewViewProps> = ({
   cardId,
   onBackToAdmin,
   isSimulator = false,
+  demoMode = false,
   isLoading = false,
   loadState,
   errorMessage,
@@ -212,6 +216,7 @@ export const CustomerReviewView: React.FC<CustomerReviewViewProps> = ({
 
   // Load public eligible ads
   useEffect(() => {
+    if (demoMode) return;
     let mounted = true;
     fetchAdsPublic()
       .then((eligibleAds) => {
@@ -225,7 +230,7 @@ export const CustomerReviewView: React.FC<CustomerReviewViewProps> = ({
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [demoMode]);
 
   // Track impressions once per session per ad ID
   useEffect(() => {
@@ -348,6 +353,17 @@ export const CustomerReviewView: React.FC<CustomerReviewViewProps> = ({
       return;
     }
 
+    if (demoMode) {
+      const review = getDemoReview(activeLang, activeRating, recentDrafts);
+      setGeneratedReview(review);
+      setHasGenerated(true);
+      setRecentDrafts((prev) => [review, ...prev.filter((draft) => draft !== review)].slice(0, 6));
+      setGenerationError(null);
+      setCopied(false);
+      setRedirected(false);
+      return;
+    }
+
     // Cancel any previous in-flight generation request so only the latest option selection wins
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
@@ -424,6 +440,10 @@ export const CustomerReviewView: React.FC<CustomerReviewViewProps> = ({
     nextRating: number,
     nextTags: string[]
   ) => {
+    if (demoMode) {
+      handleGenerate(nextTone, nextLang, nextRating, nextTags);
+      return;
+    }
     clearPendingDebounce();
     debounceTimerRef.current = setTimeout(() => {
       debounceTimerRef.current = null;
@@ -484,6 +504,10 @@ export const CustomerReviewView: React.FC<CustomerReviewViewProps> = ({
     }
 
     setCopied(true);
+    if (demoMode) {
+      setRedirected(false);
+      return;
+    }
     setRedirected(true);
 
     // Open target Google Review URL if configured
@@ -506,29 +530,9 @@ export const CustomerReviewView: React.FC<CustomerReviewViewProps> = ({
   const effectiveLoadState: CustomerLoadState =
     loadState || (isLoading ? 'loading' : card ? 'success' : isSimulator ? 'success' : 'loading');
 
-  // State 1: Loading in-progress (Google 4-color pulse spinner)
+  // Show the review layout immediately while card details load.
   if (effectiveLoadState === 'loading') {
-    return (
-      <div className="min-h-screen bg-[#FDFCFB] flex flex-col justify-center items-center p-6 text-slate-900 antialiased">
-        <div className="max-w-sm w-full bg-white rounded-3xl p-8 border border-slate-200/90 shadow-sm text-center space-y-4 animate-fadeIn">
-          {/* Google 4-Color Pulse Ring */}
-          <div className="relative mx-auto w-16 h-16 rounded-2xl bg-gradient-to-tr from-[#4285F4] via-[#EA4335] via-[#FBBC05] to-[#34A853] p-0.5 shadow-md shadow-blue-500/10">
-            <div className="w-full h-full bg-white rounded-[14px] flex items-center justify-center">
-              <div className="w-6 h-6 border-2 border-[#1A73E8] border-t-transparent rounded-full animate-spin" />
-            </div>
-          </div>
-
-          <div>
-            <h1 className="text-base sm:text-lg font-extrabold text-slate-900">
-              Connecting to Google Reviews
-            </h1>
-            <p className="text-xs text-slate-500 mt-1">
-              Opening your review experience...
-            </p>
-          </div>
-        </div>
-      </div>
-    );
+    return <CustomerReviewSkeleton />;
   }
 
   // State 2: Invalid Card ID (malformed, empty, or illegal characters)
@@ -814,6 +818,11 @@ export const CustomerReviewView: React.FC<CustomerReviewViewProps> = ({
 
         {/* Business Branding Card */}
         <div className="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-xs text-center space-y-2">
+          {demoMode && (
+            <span className="inline-flex rounded-full bg-blue-50 px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-blue-700">
+              3DBYSD Demo · No live AI calls
+            </span>
+          )}
           {card?.logoUrl ? (
             <div className="w-16 h-16 rounded-2xl p-1 mx-auto shadow-sm border border-slate-200 bg-white overflow-hidden flex items-center justify-center">
               <img
@@ -1256,13 +1265,13 @@ export const CustomerReviewView: React.FC<CustomerReviewViewProps> = ({
                     {copied ? (
                       <>
                         <Check className="w-5 h-5 text-emerald-300" />
-                        <span>Review Copied! Opening Google...</span>
+                        <span>{demoMode ? 'Demo Review Copied' : 'Review Copied! Opening Google...'}</span>
                       </>
                     ) : (
                       <>
                         <Copy className="w-4 h-4" />
-                        <span>Copy & Open Google Review</span>
-                        <ExternalLink className="w-4 h-4 ml-1 opacity-80" />
+                        <span>{demoMode ? 'Copy Demo Review' : 'Copy & Open Google Review'}</span>
+                        {!demoMode && <ExternalLink className="w-4 h-4 ml-1 opacity-80" />}
                       </>
                     )}
                   </button>

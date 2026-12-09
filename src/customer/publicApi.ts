@@ -13,16 +13,11 @@ import { detectScanSource, isValidCardId } from '../utils/cardId';
  * card status, subscription and scan rules.
  */
 
-const API_BASE =
-  typeof import.meta !== 'undefined' && import.meta.env?.VITE_PUBLIC_BASE_URL
-    ? String(import.meta.env.VITE_PUBLIC_BASE_URL).replace(/\/+$/, '')
-    : '';
-
 const REQUEST_TIMEOUT_MS = 10_000;
 const SCAN_DEDUPE_WINDOW_MS = 3_000;
 
 function requestUrl(path: string): string {
-  return `${API_BASE}${path}`;
+  return path;
 }
 
 async function fetchWithTimeout(

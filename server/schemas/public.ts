@@ -10,7 +10,8 @@ export const cardIdSchema = z
   .trim()
   .min(1)
   .max(64)
-  .regex(/^[a-zA-Z0-9_-]+$/, 'Card ID contains unsupported characters');
+  .regex(/^[a-zA-Z0-9._-]+$/, 'Card ID contains unsupported characters')
+  .refine((id) => id !== '.' && id !== '..', 'Card ID contains unsupported characters');
 
 export const scanSourceSchema = z.enum(['qr', 'nfc', 'direct']);
 

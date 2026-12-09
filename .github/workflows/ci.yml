@@ -22,3 +22,9 @@ jobs:
         run: bun run test
       - name: Build
         run: bun run build
+        env:
+          VITE_FIREBASE_API_KEY: test-api-key
+          VITE_FIREBASE_AUTH_DOMAIN: demo-project.firebaseapp.com
+          VITE_FIREBASE_PROJECT_ID: demo-project
+          VITE_FIREBASE_APP_ID: 1:123:web:test
+          VITE_FIRESTORE_DATABASE_ID: (default)

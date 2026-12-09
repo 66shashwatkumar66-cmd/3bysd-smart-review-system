@@ -5,6 +5,9 @@
   "functions": {
     "api/generate-review.ts": {
       "maxDuration": 30
+    },
+    "api/public/[...path].ts": {
+      "maxDuration": 10
     }
   },
   "headers": [
@@ -26,10 +29,6 @@
     }
   ],
   "rewrites": [
-    {
-      "source": "/api/(.*)",
-      "destination": "/api/$1"
-    },
     {
       "source": "/(.*)",
       "destination": "/index.html"
