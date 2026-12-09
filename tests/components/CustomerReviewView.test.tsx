@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { CustomerReviewView } from '../../src/components/CustomerReviewView';
 import type { CardRecord } from '../../src/types';
+import * as reviewClient from '../../src/utils/reviewClient';
 
 vi.mock('../../src/utils/ads', () => ({
   fetchAdsPublic: vi.fn(async () => []),
@@ -42,6 +43,41 @@ describe('CustomerReviewView', () => {
     expect(screen.getByRole('status').textContent).toBe('Loading review stand details');
     expect(screen.queryByText(/Connecting to Google Reviews/i)).toBeNull();
     expect(screen.queryByRole('button', { name: /Rate \d stars/i })).toBeNull();
+  });
+
+  it('runs the demo review flow locally without calling the AI endpoint', async () => {
+    const generateSpy = vi.spyOn(reviewClient, 'generateAiReview');
+    const demoCard = card({
+      id: '0008',
+      businessName: '3DBYSD Demo Cafe',
+      googleReviewUrl: '',
+      subscriptionStartDate: '2020-01-01',
+      subscriptionEndDate: '2099-12-31',
+    });
+
+    render(
+      <CustomerReviewView
+        card={demoCard}
+        cardId="0008"
+        loadState="success"
+        demoMode
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /English/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Casual & Friendly/ }));
+
+    const draft = (await screen.findByDisplayValue(/3DBYSD Demo Cafe/)) as HTMLTextAreaElement;
+    const firstDraft = draft.value;
+    expect(draft).toBeTruthy();
+    expect(screen.getByText(/No live AI calls/)).toBeTruthy();
+    expect(generateSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: /Try Another Version/ }));
+    await waitFor(() => expect(draft.value).not.toBe(firstDraft));
+    expect(generateSpy).not.toHaveBeenCalled();
+
+    generateSpy.mockRestore();
   });
 
   it('shows a not-found state instead of a blank page', () => {

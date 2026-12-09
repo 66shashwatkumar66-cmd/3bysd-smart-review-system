@@ -38,6 +38,7 @@ The regression was also independently corroborated by the missing Vercel functio
 - Changed `src/customer/publicApi.ts` and `src/utils/ads.ts` to use same-origin API paths.
 - Split customer/admin dynamic imports in `src/main.tsx`, avoiding admin/Firebase Auth/QR chunks on direct customer routes.
 - Added `src/components/CustomerReviewSkeleton.tsx` and rendered it before the customer bundle loads; `src/components/CustomerReviewView.tsx` keeps showing it until card data arrives.
+- Reserved `/r/0008` for the static 3DBYSD demo card in `src/customer/demoCard.ts` and `src/customer/CustomerRoot.tsx`; the demo skips card, scan, and ads APIs, and generates its sample drafts locally in `src/components/CustomerReviewView.tsx`.
 - Added shared environment resolution in `src/firebaseEnvironment.ts`; separated browser config in `src/firebaseConfig.ts` from server config in `server/integrations/firebaseConfig.ts`.
 - Updated `src/firebaseCore.ts`, `server/integrations/adminFirestore.ts`, and `server.ts` to use explicit, matching Firebase project/database settings. Production server configuration no longer embeds or falls back to the development applet config.
 - Updated `src/components/FirebaseCloudPanel.tsx` to remove hard-coded Firebase target fallbacks.
@@ -53,6 +54,7 @@ The built frontend was served locally with a sanitized test card fixture. This d
 
 | Scenario | Result |
 | --- | --- |
+| `/r/0008` demo flow | Static demo card rendered; language/tone selection and alternate drafts worked; zero `/api/*` requests were made |
 | Cold `/r/0001` with browser cache cleared | Review-shaped skeleton appeared in 74 ms, before the delayed fixture card response; real card UI replaced it on success |
 | Direct navigation and refresh at `/r/0001` | Rendered the fixture customer page both times |
 | `/c/0001`, `/review/0001`, `/nfc/0001` | Rendered the same customer review experience |
@@ -68,7 +70,7 @@ Legacy query/hash checks used a seeded cache. Because the isolated build uses a 
 Validation completed:
 
 - `npm run typecheck` — passed.
-- `npm test` — 22 files and 141 tests passed.
+- `npm test` — 23 files and 145 tests passed after the demo-route addition.
 - `npm run build` — passed with explicit dummy Firebase values.
 - Loading-state follow-up: `npm test -- tests/components/CustomerReviewView.test.tsx` — 5 tests passed; typecheck and production build passed.
 - Production build without the required Firebase variables — rejected as expected.
@@ -91,9 +93,12 @@ They must all identify the intended production Firebase project and database. Do
 
 Printed QR and NFC destinations remain unchanged: generated card URLs still use `/r/:id`. The existing `/c/:id`, `/review/:id`, `/nfc/:id`, hash-based URLs, and query-based URLs remain supported. Only API requests were changed to same-origin paths; no QR/NFC URL format or stored card URL was rewritten.
 
+`/r/0008` is now intentionally reserved as a static demo route and will not resolve a Firestore card or record scans. Verify that `0008` is not an active production card before deploying; if it is in use, reassign that card or choose a different demo ID. The previous demo ID, `00010`, is no longer reserved.
+
 ## Remaining Blockers
 
 - This computer has no authorized production Firebase credentials. Production project/database identity, Firestore permissions, live card lookup, and production review generation could not be verified.
+- Production card inventory was not available, so whether card ID `0008` is already assigned could not be confirmed.
 - Firebase Emulator Suite was unavailable, so legacy Firestore-backed fallback was not tested against an emulator.
 - Vercel function routing and rewrites were not exercised through a deployment or Vercel CLI. The function bundle and configuration were validated locally.
 - No production deployment or production-data mutation was attempted.
