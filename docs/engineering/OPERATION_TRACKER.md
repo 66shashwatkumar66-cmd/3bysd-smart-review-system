@@ -41,7 +41,7 @@
 | 11 | Accessibility & UX resilience | 🟡 PARTIAL | Error boundary; accessible dialog hook on 5 modals; table semantics open |
 | 12 | Observability & operations | 🟡 PARTIAL | Logs/metrics/request IDs/health; no tracing/retention policy |
 | 13 | Scalability & load validation | 🟡 PARTIAL | Local micro-benchmarks + scan concurrency tests; production load tests require approval |
-| 14 | Final forensic audit & release gate | ⬜ NOT STARTED | Pending phases 02–13 |
+| 14 | Final forensic audit & release gate | 🟡 REPORTED | `docs/engineering/FINAL_FORENSIC_AUDIT.md`; code gates PASS, release NO-GO on external blockers |
 
 ---
 
@@ -101,14 +101,14 @@ npm run bench ........... all hot paths above sanity floors
 
 Local micro-benchmark snapshot (`npm run bench`, Node 26, win32/x64):
 ```
-extractCardId (path)          788,425 ops/sec   p50 0.0012 ms
-isValidCardId               4,332,429 ops/sec   p50 204 ns
-isSafeHttpUrl               1,064,346 ops/sec   p50 879 ns
-evaluateReviewEntitlement     535,221 ops/sec   p50 0.0016 ms
-permission can()           44,539,660 ops/sec   p50 19 ns
-resolveRole                 7,481,950 ops/sec   p50 125 ns
-zod review input parse        242,340 ops/sec   p50 0.0039 ms
-finalizeReviewText (1.4 KB)    29,427 ops/sec   p50 0.0335 ms
+extractCardId (path)        3,609,105 ops/sec   p50 237 ns
+isValidCardId              20,645,971 ops/sec   p50 45 ns
+isSafeHttpUrl               3,875,946 ops/sec   p50 234 ns
+evaluateReviewEntitlement   2,541,109 ops/sec   p50 372 ns
+permission can()          180,946,349 ops/sec   p50 5 ns
+resolveRole                31,771,045 ops/sec   p50 29 ns
+zod review input parse      1,181,268 ops/sec   p50 742 ns
+finalizeReviewText (1.4 KB)    83,288 ops/sec   p50 0.0117 ms
 ```
 
 Residual / next:
@@ -445,19 +445,30 @@ Local next steps:
 
 ## Phase 14 — Final forensic audit & release gate
 
-**Status:** ⬜ NOT STARTED
+**Status:** 🟡 REPORTED (code gates PASS; production release NO-GO)
 
-Entry criteria:
-- Phases 02–13 either DONE or explicitly accepted as PARTIAL/BLOCKED.
-- Full test suite, typecheck and build green.
-- Revalidation matrix updated.
-- No secrets/PII introduced.
-- Rollback steps documented and tested locally.
+Entry criteria review:
+- Phases 02–13 are DONE or explicitly accepted as PARTIAL/BLOCKED.
+- Full test suite (123), typecheck (strict) and build are green.
+- Revalidation matrix updated (44 resolved / 50 partial / 43 open / 4 blocked /
+  1 unverified / 2 n/a).
+- No secrets or PII were introduced in this pass.
+- Rollback remains trivial: all changes are local commits; no deploy or data
+  migration occurred.
 
-Planned outputs:
-- Final forensic re-audit report.
-- Release checklist with go/no-go and residual risk register.
-- Updated measured before/after evidence.
+Deliverable:
+- `docs/engineering/FINAL_FORENSIC_AUDIT.md` — verdict, evidence, compatibility,
+  security posture, release blockers and residual risk register.
+
+Release decision:
+- **NO-GO** until rules/indexes are deployed to a non-production project, Admin
+  SDK identity is provisioned, emulator/Playwright/load validation is approved,
+  PII-in-history is decided, and Git push access is restored.
+
+Reported outputs:
+- Final forensic re-audit report ✅
+- Release checklist with go/no-go and residual risk register ✅
+- Updated measured before/after evidence ✅
 
 ---
 

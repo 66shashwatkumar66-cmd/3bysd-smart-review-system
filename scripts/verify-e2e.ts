@@ -13,6 +13,9 @@ import { cleanForFirestore } from '../src/utils/api';
 import { generateQrPng, generateQrSvg } from '../src/utils/qr';
 import { exportCardsToCsv } from '../src/utils/csv';
 import { CardRecord } from '../src/types';
+import { requireLiveE2EConsent } from './guard';
+
+requireLiveE2EConsent('verify-e2e');
 
 const app = initializeApp(cfg);
 const db = cfg.firestoreDatabaseId

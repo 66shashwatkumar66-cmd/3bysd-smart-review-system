@@ -12,6 +12,9 @@
 import fs from 'fs';
 import path from 'path';
 import fetch from 'node-fetch';
+import { requireLiveE2EConsent } from './guard';
+
+requireLiveE2EConsent('test-auth-rbac-fixes');
 
 const BASE_URL = 'http://localhost:3000';
 const MASTER_ID = 'master-admin-01';

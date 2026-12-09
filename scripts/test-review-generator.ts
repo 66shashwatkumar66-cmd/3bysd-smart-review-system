@@ -1,4 +1,7 @@
 import { generateReviewWithGemini, generateSmartFallbackReview, computeTextSimilarity } from '../src/services/reviewGenerator';
+import { requireLiveE2EConsent } from './guard';
+
+requireLiveE2EConsent('test-review-generator');
 
 const BASE_URL = 'http://localhost:3000';
 

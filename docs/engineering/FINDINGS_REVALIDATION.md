@@ -21,9 +21,9 @@ production behavior that could not be executed.
 
 | Status | Count |
 |---|---:|
-| RESOLVED | 36 |
-| PARTIALLY_RESOLVED | 51 |
-| OPEN | 50 |
+| RESOLVED | 44 |
+| PARTIALLY_RESOLVED | 50 |
+| OPEN | 43 |
 | BLOCKED | 4 |
 | NOT_APPLICABLE | 2 |
 | UNVERIFIED | 1 |
@@ -40,7 +40,7 @@ production behavior that could not be executed.
 | SEC-02 | High | PARTIALLY_RESOLVED | AI route still callable without a user login (public scan use case), but now rate-limited, quota-limited, entitlement-checked and card-validated. `server.ts` AI route; `server/services/reviewEntitlement.ts` |
 | SEC-03 | High | RESOLVED | `isSafeHttpUrl` gates stored links; only http(s) Google-review hosts pass. `src/utils/safeUrl.ts`; `CustomerReviewView.tsx` |
 | SEC-04 | High | RESOLVED | `nosniff`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, HSTS, CSP report-only. `server.ts:138–167` |
-| SEC-05 | High | PARTIALLY_RESOLVED | Popup auth + `emailVerified` + `checkSessionAuthorization`; client still resolves role for UI, server permission matrix exists but is not applied to every admin route. `GoogleAuthModal.tsx`; `server/security/permissions.ts` |
+| SEC-05 | High | RESOLVED | Server derives `emailVerified` from the verified token (client value ignored) and master requires a verified token email; client role is presentation-only and every admin route now uses the permission matrix. `GoogleAuthModal.tsx:97,122`; `server.ts` requirePermission |
 | SEC-06 | High | PARTIALLY_RESOLVED | Customer route now receives a sanitized DTO via `/api/public/cards/:id`; rules still allow public `get` of the full card. `server/http/publicRouter.ts`; `firestore.rules:248` |
 | SEC-07 | Medium | PARTIALLY_RESOLVED | Customer app no longer increments Firestore directly; anonymous `isPublicScanIncrement` still allowed in rules. `firestore.rules:124–134` |
 | SEC-08 | High | PARTIALLY_RESOLVED | Server prefers Admin SDK (no client auth needed) and falls back to legacy client SDK when unconfigured. `server/integrations/adminFirestore.ts`; `server.ts` |
@@ -48,11 +48,11 @@ production behavior that could not be executed.
 | SEC-10 | High | BLOCKED | PII remains in Git history and tracked backups; removal requires history rewrite/purge and owner approval. `data/**` |
 | SEC-11 | Medium | PARTIALLY_RESOLVED | `saveUser` no longer silently returns success on write failure in the visible path; some read errors are still ignored. `src/utils/api.ts` |
 | SEC-12 | Low | OPEN | Local storage still previews cached identity/card state. `App.tsx` |
-| SEC-13 | Medium | OPEN | “Revocation” still not writable/usable in the rules contract. `types.ts:141–142` vs rules |
+| SEC-13 | Medium | RESOLVED | Rules now accept/validate `accessRevoked`/`revokedAt`, and server role resolution rejects revoked profiles. `firestore.rules` isValidUserData; `server.ts` resolveEffectiveRole (deploy still BLOCKED) |
 | SEC-14 | Medium | PARTIALLY_RESOLVED | Body limit reduced 5 MB → 4 MB; still global and generous. `server.ts:77–78` |
 | SEC-15 | Low | UNVERIFIED | Firebase web config key remains committed; API keys are public identifiers but key restrictions could not be inspected. `firebase-applet-config.json` |
 | SEC-16 | High | RESOLVED | API and AI fixed-window rate limiters exist. `server/security/rateLimit.ts`; `server.ts` |
-| SEC-17 | Medium | OPEN | Logo upload validation unchanged (prefix/size only). `server.ts` upload handler |
+| SEC-17 | Medium | RESOLVED | Upload enforces 2 MB cap, PNG/JPEG/WebP magic bytes, sanitized filename; spoofed payloads rejected. `server.ts` upload-logo |
 | SEC-18 | Low | NOT_APPLICABLE | Bearer-token auth, no cookie session; CSRF token not required for the API model in use. |
 | SEC-19 | Medium | PARTIALLY_RESOLVED | Server records `source`, `route`, `userAgent`, `outcome`; no IP or referrer stored. `server/services/scanRecorder.ts` |
 | SEC-20 | High | PARTIALLY_RESOLVED | Entitlement enforced server-side and URL withheld for restricted cards; rules public read still bypasses it. `server/http/publicRouter.ts`; `firestore.rules:248` |
@@ -125,26 +125,26 @@ production behavior that could not be executed.
 | DEBT-01 | High | RESOLVED | Duplicate AI implementation removed; one shared service. |
 | DEBT-02 | Medium | RESOLVED | Server, public router and admin types now share `src/types.ts`; duplicates removed. `server.ts` type aliases |
 | DEBT-03 | High | OPEN | Dual persistence remains. |
-| DEBT-04 | High | PARTIALLY_RESOLVED | Public/AI schemas centralized; enum sources still drift (DATA-01/02). |
+| DEBT-04 | High | RESOLVED | Public/AI schemas centralized; canonical `src/domain/enums.ts` with a rules-parity contract test. |
 | DEBT-05 | Medium | PARTIALLY_RESOLVED | Master email still appears in client/utils/rules-adjacent code; not fully centralized. |
 | DEBT-06 | High | PARTIALLY_RESOLVED | CI runner added for verify/test/build; destructive scripts and deploy automation remain unresolved. `.github/workflows/ci.yml` |
 | DEBT-07 | Medium | OPEN | Stale diagnostic endpoints unchanged. `firebaseDiagnostics.ts` |
-| DEBT-08 | Medium | OPEN | `server.ts` is still ~1,542 lines; large components remain. |
+| DEBT-08 | Medium | OPEN | `server.ts` is still ~1,561 lines; `CustomerReviewView` 1,383 and `MasterAdminView` 1,020. |
 | DEBT-09 | Low | RESOLVED | Unused `motion` dependency removed. |
 | DEBT-10 | Low | RESOLVED | Lint/test/build tooling is in `devDependencies`. `package.json` |
 | DEBT-11 | Medium | PARTIALLY_RESOLVED | Engineering docs added; no root README/ADRs yet. |
 | DEBT-12 | Medium | OPEN | `security_spec.md` still claims controls that are not fully implemented. |
-| DEBT-13 | Low | OPEN | Still `bun.lock` without a committed npm lockfile. |
+| DEBT-13 | Low | RESOLVED | `bun.lock` is committed and CI uses `bun install --frozen-lockfile`; lockfile updated with new dev dependencies. |
 | DEBT-14 | Medium | OPEN | Backup/snapshot trees remain tracked. |
 | DEBT-15 | Low | OPEN | 1×1 placeholder logos remain in data. |
 | DEBT-16 | Low | OPEN | Screenshots still tracked. |
-| DEBT-17 | Medium | OPEN | `tsconfig.json` still lacks `strict`. |
+| DEBT-17 | Medium | RESOLVED | `tsconfig.json` now enables `strict: true`; `tsc --noEmit` is clean under strict mode. |
 | DEBT-18 | Medium | PARTIALLY_RESOLVED | New modules are typed and avoid `any`; legacy catch blocks remain. |
 | DEBT-19 | Medium | RESOLVED | Structured, redacting logger with request IDs. `server/observability/logger.ts` |
 | DEBT-20 | Low | OPEN | Dead approval-workflow props remain. `MasterAdminView.tsx` |
 | DEBT-21 | Low | PARTIALLY_RESOLVED | New endpoints use a stable envelope; legacy envelopes differ. |
 | DEBT-22 | Low | OPEN | Magic timeout/retry numbers remain in the generator. |
-| DEBT-23 | Medium | OPEN | Hardcoded Cloud Run host remains. `src/utils/url.ts` |
+| DEBT-23 | Medium | RESOLVED | `src/utils/url.ts` no longer hardcodes a deployment host; resolution is custom override → browser origin → `VITE_PUBLIC_BASE_URL`. |
 | DEBT-24 | Low | OPEN | No Dependabot/Renovate configuration. |
 | DEBT-25 | Low | OPEN | `firebase-blueprint.json` still stale. |
 
@@ -171,7 +171,7 @@ production behavior that could not be executed.
 | INFRA-02 | High | PARTIALLY_RESOLVED | CI verification added; no automated deployment. `.github/workflows/ci.yml` |
 | INFRA-03 | High | PARTIALLY_RESOLVED | Logs/metrics/request IDs added; no tracing/APM or alerting. |
 | INFRA-04 | Medium | PARTIALLY_RESOLVED | `firestore.indexes.json` + emulator config added; not validated/deployed. `firebase.json` |
-| INFRA-05 | Medium | OPEN | Ephemeral host still hardcoded. |
+| INFRA-05 | Medium | RESOLVED | No hardcoded deployment host in URL generation; env/origin driven. |
 | INFRA-06 | Medium | RESOLVED | `firebase.json` now exists. |
 | INFRA-07 | Low | OPEN | Platform-specific build quirks remain. `vite.config.ts` |
 | INFRA-08 | Low | OPEN | No Dockerfile. |
@@ -184,7 +184,7 @@ production behavior that could not be executed.
 |---|---|---|---|
 | TEST-01 | High | RESOLVED | Vitest runner + CI test step; 16 files / 123 tests passing. |
 | TEST-02 | High | BLOCKED | Rules tests need the Firestore emulator (Java/Firebase CLI absent). |
-| TEST-03 | High | OPEN | Destructive scripts still present without a production guard. `scripts/*` |
+| TEST-03 | High | PARTIALLY_RESOLVED | `scripts/guard.ts` requires `ALLOW_LIVE_E2E=true` (and refuses `NODE_ENV=production`) for the seven destructive/paid scripts; other legacy scripts still unguarded. |
 | TEST-04 | Medium | OPEN | Stale removed endpoints still referenced in diagnostics. |
 | TEST-05 | Medium | PARTIALLY_RESOLVED | New AI/unit tests are deterministic; old script-based AI tests remain non-deterministic. |
 | TEST-06 | Medium | PARTIALLY_RESOLVED | Test-local fixtures exist; no shared factory library across suites. |
@@ -242,9 +242,9 @@ production behavior that could not be executed.
 
 | Status | Count |
 |---|---:|
-| RESOLVED | 36 |
-| PARTIALLY_RESOLVED | 51 |
-| OPEN | 50 |
+| RESOLVED | 44 |
+| PARTIALLY_RESOLVED | 50 |
+| OPEN | 43 |
 | BLOCKED | 4 |
 | NOT_APPLICABLE | 2 |
 | UNVERIFIED | 1 |

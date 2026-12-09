@@ -23,6 +23,9 @@ import {
   setDoc,
   collection,
 } from 'firebase/firestore';
+import { requireLiveE2EConsent } from './guard';
+
+requireLiveE2EConsent('test-audit-e2e');
 
 const BASE_URL = process.env.TEST_BASE_URL || 'http://127.0.0.1:3000';
 
